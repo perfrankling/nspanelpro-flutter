@@ -262,6 +262,8 @@ class _MediaCardState extends State<MediaCard> with EchoMixin {
           opaqueChips: true,
           plates: look.plates,
           textColor: look.textColor,
+          splitText: look.autoText,
+          showState: look.showState,
           leading: art != null || look.showIcon ? leading : null,
           // show_value: false leaves the volume to the fill
           value: broken || idle || s.numAttr('volume_level') == null || !look.showValue

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
 import 'package:nspanel_app/cards/button_card.dart';
@@ -569,6 +570,63 @@ void main() {
     await tester.longPress(find.byType(MediaCard));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byIcon(MdiIcons.volumeHigh), findsNothing, reason: 'this player cannot mute');
+    unawaited(conn.dispose());
+  });
+  testWidgets('text_color: auto - a dark copy clipped to the fill; show_state: false', (tester) async {
+    final (_, env, conn) = await _house({
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.off': st('light.off', 'off', {'friendly_name': 'Off one'}),
+      'cover.blind': st('cover.blind', 'open', {'friendly_name': 'Blind', 'current_position': 62, 'supported_features': 15}),
+    });
+    Future<void> show(Map<String, dynamic> cfg) async {
+      await tester.pumpWidget(_app(SizedBox(width: 400, child: buildCard(cfg, env))));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    Color colourOf(Element e) => (e.widget as Text).style!.color!;
+    // the dark copy's clip, as a fraction of the card's width
+    double clipped(String text) {
+      final dark = find.text(text).evaluate().firstWhere((e) => colourOf(e) == const Color(0xFF141414));
+      final clip = tester.renderObject<RenderClipRect>(
+          find.ancestor(of: find.byWidget(dark.widget), matching: find.byType(ClipRect)).first);
+      return clip.clipper!.getClip(clip.size).width / clip.size.width;
+    }
+
+    final light = {
+      'type': 'custom:nspanel-light-card', 'entity': 'light.desk', 'height': 104, 'fill_direction': 'horizontal',
+      'fill_style': 'solid', 'accent': '#ffd60a', 'text_color': 'auto', 'show_icon': false, 'text_background': false,
+    };
+    await show(light);
+    final names = find.text('Desk').evaluate().toList();
+    expect(names.length, 2, reason: 'white and a dark copy');
+    expect(names.map(colourOf).toSet(), {Ns.text, const Color(0xFF141414)});
+    for (final e in names) {
+      expect((e.widget as Text).style!.shadows, isEmpty, reason: 'no shadow to halo the dark letters');
+    }
+    expect(clipped('Desk'), closeTo(.5, .01), reason: 'the dark copy covers what the fill covers: 50%');
+    expect(find.text('On · 50%'), findsNWidgets(2));
+
+    await show({...light, 'show_state': false});
+    expect(find.text('On · 50%'), findsNothing, reason: 'show_state: false');
+
+    // a cover's blind comes in from the left and covers 1 - position
+    await show({
+      'type': 'custom:nspanel-cover-card', 'entity': 'cover.blind', 'height': 104, 'fill_direction': 'horizontal',
+      'fill_style': 'solid', 'text_color': 'auto', 'show_presets': false,
+    });
+    expect(clipped('Blind'), closeTo(.38, .01));
+
+    // off: no fill, so the dark copy is not drawn
+    await show({...light, 'entity': 'light.off'});
+    final off = find.text('Off one').evaluate().firstWhere((e) => colourOf(e) == const Color(0xFF141414));
+    final opacity = tester.widget<Opacity>(find.ancestor(of: find.byWidget(off.widget), matching: find.byType(Opacity)).first);
+    expect(opacity.opacity, 0);
+
+    // without auto there is one copy, as before
+    await show({...light, 'text_color': null});
+    expect(find.text('Desk'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
     unawaited(conn.dispose());
   });
 }

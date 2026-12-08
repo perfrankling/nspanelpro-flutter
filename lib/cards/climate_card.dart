@@ -172,6 +172,8 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
           height: c.numOr('height', 200),
           accent: parseHex(c.str('accent')) ?? Ns.ember,
           textColor: look.textColor,
+          splitText: look.autoText,
+          showState: look.showState,
           fill: broken ? 0 : v,
           fillOpacity: off || broken ? 0 : 1,
           on: !off && !broken,

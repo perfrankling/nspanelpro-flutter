@@ -167,6 +167,8 @@ class _LightCardState extends State<LightCard> with EchoMixin {
           accent: logic.accent(s),
           plates: look.plates,
           textColor: look.textColor,
+          splitText: look.autoText,
+          showState: look.showState,
           horizontal: horizontal,
           solid: c.str('fill_style') == 'solid',
           fill: on && !broken ? v : 0,

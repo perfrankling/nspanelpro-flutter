@@ -166,6 +166,8 @@ class _CoverCardState extends State<CoverCard> with EchoMixin {
           accent: logic.accent,
           plates: look.plates,
           textColor: look.textColor,
+          splitText: look.autoText,
+          showState: look.showState,
           // The fill descends from the top, the way a blind actually does.
           // Sideways it comes in from the left, and dragging right brings it
           // down: the drag runs against the value, which is how open it is.

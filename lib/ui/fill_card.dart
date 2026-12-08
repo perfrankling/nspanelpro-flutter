@@ -23,8 +23,16 @@ class CardLook {
       : showIcon = c.boolOr('show_icon', true),
         plates = c.boolOr('text_background', true),
         showValue = c.boolOr('show_value', true),
-        textColor = parseColour(c.str('text_color'));
+        showState = c.boolOr('show_state', true),
+        autoText = c.str('text_color') == 'auto',
+        textColor = c.str('text_color') == 'auto' ? null : parseColour(c.str('text_color'));
   final bool showIcon, plates, showValue;
+
+  /// show_state: false - no state line under the name.
+  final bool showState;
+
+  /// text_color: auto - dark where the text crosses the fill, white elsewhere.
+  final bool autoText;
   final Color? textColor;
 
   /// The value's colour: text_color, or the usual white.
@@ -61,6 +69,8 @@ class FillCard extends StatefulWidget {
     this.opaqueChips = false,
     this.plates = true,
     this.textColor,
+    this.splitText = false,
+    this.showState = true,
     this.dragTravel,
     this.onTap,
     this.onLongPress,
@@ -103,6 +113,16 @@ class FillCard extends StatefulWidget {
 
   /// text_color, for the name and the state line (the value is the card's).
   final Color? textColor;
+
+  /// text_color: auto. The text is drawn twice: white, and a near-black copy
+  /// clipped to exactly what the fill covers, so the words turn dark where
+  /// they cross the fill. The clip follows the fill's own animation and the
+  /// copy sits behind a RepaintBoundary, so a drag moves a clip edge and
+  /// repaints no text.
+  final bool splitText;
+
+  /// show_state: false - the name alone, no state line under it.
+  final bool showState;
   final double? dragTravel;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -238,35 +258,31 @@ class _FillCardState extends State<FillCard> {
                       style: TextStyle(
                           color: Ns.danger, fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 1)),
                 ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-                child: widget.horizontal ? _sideways() : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (widget.leading != null) widget.leading!,
-                        const Spacer(),
-                        if (widget.value != null) widget.value!,
-                      ],
+              // white, the text a card always has; without a shadow under
+              // text_color: auto, where it would halo the dark copy's letters
+              if (widget.splitText) ValueTone(plain: true, child: _textLayer()) else _textLayer(),
+              if (widget.splitText)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(end: widget.fill),
+                      duration: _dragging ? Duration.zero : const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      builder: (_, v, child) => ClipRect(
+                        clipper: _FillClip(v, horizontal: widget.horizontal, fromTop: widget.fromTop),
+                        child: child,
+                      ),
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(end: widget.fillOpacity),
+                        duration: const Duration(milliseconds: 180),
+                        builder: (_, o, child) => Opacity(opacity: o, child: child),
+                        child: RepaintBoundary(
+                          child: ValueTone(color: _dark, plain: true, child: _textLayer(dark: true)),
+                        ),
+                      ),
                     ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: _name),
-                        Text(widget.sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: _sub),
-                        if (widget.chips.isNotEmpty)
-                          ChipRow(chips: widget.chips, on: widget.on, opaque: widget.opaqueChips),
-                        if (widget.chips2.isNotEmpty)
-                          ChipRow(chips: widget.chips2, on: widget.on, opaque: widget.opaqueChips),
-                      ],
-                    ),
-                  ],
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -274,15 +290,65 @@ class _FillCardState extends State<FillCard> {
     );
   }
 
-  TextStyle get _name => widget.textColor == null ? nameStyle : nameStyle.copyWith(color: widget.textColor);
-  TextStyle get _sub =>
-      widget.textColor == null ? subStyle : subStyle.copyWith(color: widget.textColor!.withValues(alpha: .72));
+  static const _dark = Color(0xFF141414);
+
+  TextStyle _name(bool dark) => dark
+      ? nameStyle.copyWith(color: _dark, shadows: const [])
+      : nameStyle.copyWith(color: widget.textColor ?? nameStyle.color, shadows: widget.splitText ? const [] : null);
+  TextStyle _sub(bool dark) => dark
+      ? subStyle.copyWith(color: _dark.withValues(alpha: .72), shadows: const [])
+      : subStyle.copyWith(
+          color: widget.textColor?.withValues(alpha: .72) ?? subStyle.color,
+          shadows: widget.splitText ? const [] : null);
+
+  /// In the dark copy everything but the words keeps its place and is not
+  /// drawn: icon, art, chips. The white layer has those.
+  Widget _keep(Widget w, bool dark) =>
+      dark ? Visibility(visible: false, maintainSize: true, maintainAnimation: true, maintainState: true, child: w) : w;
+
+  List<Widget> _words(bool dark) => [
+        Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: _name(dark)),
+        if (widget.showState) Text(widget.sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: _sub(dark)),
+      ];
+
+  Widget _textLayer({bool dark = false}) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+        child: widget.horizontal ? _sideways(dark) : _upright(dark),
+      );
+
+  /// The vertical layout: icon and value along the top, the name, state line
+  /// and chips at the bottom.
+  Widget _upright(bool dark) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (widget.leading != null) _keep(widget.leading!, dark),
+              const Spacer(),
+              if (widget.value != null) widget.value!,
+            ],
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ..._words(dark),
+              if (widget.chips.isNotEmpty)
+                _keep(ChipRow(chips: widget.chips, on: widget.on, opaque: widget.opaqueChips), dark),
+              if (widget.chips2.isNotEmpty)
+                _keep(ChipRow(chips: widget.chips2, on: widget.on, opaque: widget.opaqueChips), dark),
+            ],
+          ),
+        ],
+      );
 
   /// The horizontal layout: icon and name on one plate, the value on another,
   /// both in the card's own colour so they only show where the fill runs under
   /// them, centred in the height above the chips. On a card too low for the
   /// plates they overflow evenly up and down rather than off the bottom.
-  Widget _sideways() => Column(
+  Widget _sideways(bool dark) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
@@ -301,21 +367,18 @@ class _FillCardState extends State<FillCard> {
                       // plate: the text lines up with the card's padding
                       padding: EdgeInsets.fromLTRB(
                           !widget.plates ? 0 : (widget.leading == null ? 16 : 8), 8, widget.plates ? 16 : 0, 8),
-                      decoration: widget.plates
+                      decoration: widget.plates && !dark
                           ? BoxDecoration(color: Ns.surface, borderRadius: CardRadius.inner(context, 20))
                           : null,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (widget.leading != null) ...[widget.leading!, const SizedBox(width: 12)],
+                          if (widget.leading != null) ...[_keep(widget.leading!, dark), const SizedBox(width: 12)],
                           Flexible(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: _name),
-                                Text(widget.sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: _sub),
-                              ],
+                              children: _words(dark),
                             ),
                           ),
                         ],
@@ -326,7 +389,7 @@ class _FillCardState extends State<FillCard> {
                     Container(
                       margin: const EdgeInsets.only(left: 12),
                       padding: EdgeInsets.fromLTRB(12, 4, widget.plates ? 12 : 0, 8),
-                      decoration: widget.plates
+                      decoration: widget.plates && !dark
                           ? BoxDecoration(color: Ns.surface, borderRadius: CardRadius.inner(context, 16))
                           : null,
                       child: widget.value,
@@ -336,11 +399,45 @@ class _FillCardState extends State<FillCard> {
             ),
           ),
           if (widget.chips.isNotEmpty)
-            ChipRow(chips: widget.chips, on: widget.on, opaque: widget.opaqueChips, horizontal: true),
+            _keep(ChipRow(chips: widget.chips, on: widget.on, opaque: widget.opaqueChips, horizontal: true), dark),
           if (widget.chips2.isNotEmpty)
-            ChipRow(chips: widget.chips2, on: widget.on, opaque: widget.opaqueChips, horizontal: true),
+            _keep(ChipRow(chips: widget.chips2, on: widget.on, opaque: widget.opaqueChips, horizontal: true), dark),
         ],
       );
+}
+
+/// The part of the card the fill covers, in the fill's own geometry: from the
+/// bottom (vertical), from the left (horizontal), and for a cover's blind -
+/// [fromTop] - the 1 - value it hangs down or across.
+class _FillClip extends CustomClipper<Rect> {
+  _FillClip(this.v, {required this.horizontal, required this.fromTop});
+  final double v;
+  final bool horizontal, fromTop;
+
+  @override
+  Rect getClip(Size size) {
+    final f = (fromTop ? 1 - v : v).clamp(0.0, 1.0);
+    if (horizontal) return Rect.fromLTWH(0, 0, size.width * f, size.height);
+    return fromTop
+        ? Rect.fromLTWH(0, 0, size.width, size.height * f)
+        : Rect.fromLTWH(0, size.height * (1 - f), size.width, size.height * f);
+  }
+
+  @override
+  bool shouldReclip(_FillClip old) => old.v != v || old.horizontal != horizontal || old.fromTop != fromTop;
+}
+
+/// What the value is drawn in, from above: the dark copy's near-black, and
+/// no shadow (plain) under text_color: auto. ValueText asks; nothing else does.
+class ValueTone extends InheritedWidget {
+  const ValueTone({super.key, this.color, this.plain = false, required super.child});
+  final Color? color;
+  final bool plain;
+
+  static ValueTone? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<ValueTone>();
+
+  @override
+  bool updateShouldNotify(ValueTone old) => old.color != color || old.plain != plain;
 }
 
 /// How many chip rows a horizontal card has room for, in order: each is 56px
@@ -413,6 +510,10 @@ class ValueText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // a ValueTone above - the dark copy, or text_color: auto - has the say
+    final t = ValueTone.maybeOf(context);
+    final tone = t?.color ?? color;
+    final shadow = t?.plain == true ? null : Ns.shadow;
     final number = Padding(
         padding: const EdgeInsets.only(top: 4),
         child: Text.rich(
@@ -424,17 +525,17 @@ class ValueText extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                     letterSpacing: -.8,
                     height: 1,
-                    color: color,
+                    color: tone,
                     fontFeatures: Ns.tabular,
-                    shadows: Ns.shadow)),
+                    shadows: shadow)),
             if (unit.isNotEmpty)
               TextSpan(
                   text: unit,
                   style: TextStyle(
                       fontSize: size / 2,
                       fontWeight: FontWeight.w600,
-                      color: color.withValues(alpha: .65),
-                      shadows: Ns.shadow)),
+                      color: tone.withValues(alpha: .65),
+                      shadows: shadow)),
           ]),
         ),
       );
@@ -445,7 +546,7 @@ class ValueText extends StatelessWidget {
       children: [
         number,
         const SizedBox(height: 4),
-        Text(caption!, style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w600, shadows: Ns.shadow)),
+        Text(caption!, style: TextStyle(color: tone, fontSize: 13, fontWeight: FontWeight.w600, shadows: shadow)),
       ],
     );
   }
