@@ -5,7 +5,7 @@ working one.
 
 ## What this is
 
-A Flutter app (Flutter 3.47, Dart 3.13, Android API 24+) that runs on the Sonoff NSPanel Pro
+A Flutter app (Flutter 3.50, Dart 3.14, Android API 24+) that runs on the Sonoff NSPanel Pro
 86 - 480x480, PX30 with a Mali-G31, Android 8.1 - and renders the `custom:nspanel-*` cards
 from the user's Lovelace dashboard natively, read from Home Assistant over the websocket.
 The cards themselves, their options and their documentation live in the sibling repo
@@ -55,19 +55,64 @@ sounds, TTS through HA, self-update from GitHub Releases, start on boot.
   brightness (`Settings.brightness`) is panel-only, never in the dashboard: it is hardware.
 - **A card that fetches only does so while it is on screen.** `PageScope` (`lib/ui/page_scope.dart`)
   wraps every page with its index, the shown page and whether the dashboard is visible; the
-  camera card polls stills only while `active`. The warm-up's hidden copies are index -1 and
-  never active. No stream, no decoder: one scaled JPEG per `interval`, the next asked for
-  after the last arrived.
+  camera card polls stills only while `active` (or, with native-only `live: true`, holds an
+  HLS player only while `active`). The warm-up's hidden copies are index -1 and never
+  active. Default: one scaled JPEG per `interval`, the next asked for after the last arrived.
+- **HA's own `weather-forecast` card is drawn as ours** (`weatherConfigFromHa` in
+  `lib/util/weather.dart`, wired in the registry). Its options that mean the same thing map
+  across; keep that mapping when the weather card gains options.
 - **Any `*swipe-card` is the page list** (`pagesFromLovelace`), and its `dots` /
   `show_pagination` / `start` are the pager's (`pagerOptionsFromLovelace`). Both spellings
   stay supported: simple-swipe-card dashboards must keep working unchanged.
 - **Card options are the cards repo's.** When adding an option here, add it to the cards repo
   (default literal, README row, editor schema) or document it as native-only in both READMEs.
-  Native-only today: `sounds` and `haptics` on the alarm card.
+  Native-only today: `sounds` and `haptics` on the alarm card; `live` and `muted` on the
+  camera card; the whole `nspanel-markdown-card` (no web card yet - HA's own `markdown` card
+  is the one that works in both).
+- **A gray card on the panel is an exception in that card's build or layout.** Release builds
+  draw a throwing widget as a plain gray box and log nothing visible. Reproduce it in a widget
+  test inside a `Column`, as a page is, and assert `tester.takeException()` is null (see
+  `status_widget_test.dart`: an unstretched `TileGrid` row once forced an infinite height).
+- **Text size is a `PanelTextScaler` above the navigator** (`text_size`, 80-140%, panel-only
+  like auto brightness). It tapers, so big numbers do not grow, and it sits inside
+  `DisplayOverlay` so the screensaver keeps its own `clock_size`. New fixed-height layouts belong
+  in the "largest text size" group of `test/issue_fixes_test.dart`.
+- **Every word on screen comes from `lib/l10n/strings.dart`** (en/nl/de side by side), read
+  with `L.of(context)` inside a build so a language change rebuilds it; without an `L` above
+  (most widget tests) it is English. `L` sits above the navigator and the screensaver overlay,
+  fed by `DisplaySession.strings`. The language is the panel's `language` setting (MQTT
+  select, setup.json), else HA's (`followHaLanguage`: profile, then system), else English.
+  New card text goes in the table, and the cards repo's `I18N` table uses the same words.
 - **Tests run against fakes, not the house.** `test/connection_test.dart` has `FakeHa` (the
   websocket, including a refused alarm code), `test/mqtt_client_test.dart` a fake broker,
   `test/adb_test.dart` a fake adbd. A widget test of a flow (see `alarm_widget_test.dart`)
   must use bounded pumps and must not `await conn.dispose()` under fake async.
+- **Voice: the microphone either listens for the wake word or streams, never both.**
+  `VoiceEngine.kt` runs one AudioRecord thread (16 kHz mono, 40 ms chunks); while Dart has
+  `stream` on, chunks go to HA and the detector sees nothing, so a wake word mid-sentence
+  does not restart the run. Wake detection is off while the answer plays (`wake false`,
+  then `quiet()` after), or the panel wakes itself through its own speaker. Barge-in is out
+  of scope. Dart owns the conversation (`lib/voice/assistant.dart`, one `assist_pipeline/run`
+  from stt to tts over the existing socket, audio as binary frames with the handler byte).
+- **A wake-word run is invisible until HA accepts it.** It carries `wake_word_phrase` (the
+  model's `wake_word`, verbatim: HA's duplicate check compares the literal string across
+  devices, 2 s cooldown), and the state, chime and sammy_status wait for `stt-start`; a
+  `duplicate_wake_up_detected` error ends it silently. The mic does stream between
+  `run-start` and the verdict, since HA sends run-start first. Button and follow-up runs send
+  no phrase and show at once.
+- **The voice overlay is the one continuous animation** (`lib/ui/voice_overlay.dart`), and
+  only while a conversation runs: the orb, the thinking sparks and the listening ring are
+  each a cached layer (RepaintBoundary) that is only scaled, turned or faded, never
+  repainted per frame, and no blur. Its background is opaque, and once it has faded in,
+  `DisplaySession.voiceCovering` puts everything under it `Offstage`, so the dashboard is
+  not painted under the orb. It sits above the navigator (no Material there: it brings its
+  own). Measure it with FrameWatch when changing it.
+- **The wake word's feature extractor is not tunable.** `android/app/src/main/cpp` is
+  TensorFlow's micro_frontend with microWakeWord's exact settings; models only work on
+  features bit-identical to what they were trained on. `tool/voice_frontend/check.sh`
+  compares it with pymicro-features; run it after touching the C. Tuning is the `cutoff`.
+- **RECORD_AUDIO is a runtime permission.** The first `start` asks on screen and starts the
+  mic after the grant; on a panel nobody taps, grant it with `adb shell pm grant`.
 - Sounds are synthesised by `tool/sounds.py`, which also writes `lib/audio/sounds.dart`;
   edit the script, never the outputs. A test holds the folder and the list equal.
 
@@ -89,8 +134,11 @@ lib/config/    settings (+ setup.json), Lovelace -> pages, screensaver config
 lib/ui/        pager, warm-up, screensaver, sheets, keypad, setup screen, theme
 lib/cards/     one file per card, registry, PanelEnv
 lib/util/      colour clamp, icons, formatting, proximity, Device (MethodChannel), FrameWatch
-android/       MainActivity (sensors, brightness, volume, vibrate, tick), BootReceiver
-tool/          sounds.py (generator), adb_probe.dart (adb client against a real device)
+lib/voice/     Assist conversation, wake word model loader, the voice MethodChannel
+android/       MainActivity (sensors, brightness, volume, vibrate, tick, voice), BootReceiver;
+               voice/ (mic loop, LiteRT wake word) and cpp/ (micro_frontend over JNI)
+tool/          sounds.py (generator), adb_probe.dart (adb client against a real device),
+               voice_frontend/ (check.sh: the C frontend against pymicro-features)
 test/          everything above against fakes
 ```
 

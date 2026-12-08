@@ -10,6 +10,7 @@ import '../util/color.dart';
 import '../util/fmt.dart';
 import '../util/icons.dart';
 import 'echo.dart';
+import '../l10n/strings.dart';
 import 'env.dart';
 
 const _hvacIcons = {
@@ -20,15 +21,6 @@ const _hvacIcons = {
   'auto': 'mdi:thermostat-auto',
   'dry': 'mdi:water-percent',
   'fan_only': 'mdi:fan',
-};
-const _hvacLabels = {
-  'off': 'Off',
-  'heat': 'Heat',
-  'cool': 'Cool',
-  'heat_cool': 'Auto',
-  'auto': 'Auto',
-  'dry': 'Dry',
-  'fan_only': 'Fan',
 };
 
 /// The setpoint under the same thumb as everything else. Tap opens the sheet
@@ -44,6 +36,8 @@ class ClimateCard extends StatefulWidget {
 }
 
 class _ClimateCardState extends State<ClimateCard> with EchoMixin {
+  Strings get tr => L.of(context);
+
   CardConfig get c => widget.config;
   String get entity => c.str('entity') ?? '';
   int get echoMs => c.intOr('echo_ms', 1500);
@@ -51,10 +45,10 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
 
   List<CardConfig> get presets => c['presets'] is List
       ? c.maps('presets')
-      : const [
-          {'name': 'Eco', 'temperature': 17},
-          {'name': 'Day', 'temperature': 20.5},
-          {'name': 'Warm', 'temperature': 22},
+      : [
+          {'name': tr.climateEco, 'temperature': 17},
+          {'name': tr.climateDay, 'temperature': 20.5},
+          {'name': tr.climateWarm, 'temperature': 22},
         ];
 
   /// The thermostat's own limits unless the config narrows them - worth
@@ -108,11 +102,11 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
     if (s == null) return '';
     final now = s.numAttr('current_temperature');
     final action = s.attr<String>('hvac_action');
-    final label = action != null ? capitalise(action) : (_hvacLabels[s.state] ?? s.state);
-    return now != null ? 'Now ${fmt(now, 1)}° · $label' : label;
+    final label = action != null ? tr.hvacAction(action) : (tr.hvacMode(s.state) ?? s.state);
+    return now != null ? '${tr.climateNow(fmt(now, 1))} · $label' : label;
   }
 
-  void _openSheet(HaState? _) => showControlSheet(
+  void _openSheet(HaState? _) => showLiveSheet(
         context,
         spec: () => _sheet(widget.env.states.get(entity)),
         listen: widget.env.states.listen(entity),
@@ -122,7 +116,7 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
   SheetSpec _sheet(HaState? s) {
     final modes = (s?.attributes['hvac_modes'] as List? ?? const [])
         .whereType<String>()
-        .where(_hvacLabels.containsKey)
+        .where((m) => tr.hvacMode(m) != null)
         .take(4)
         .toList();
     final r = _range(s);
@@ -132,10 +126,11 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
       value: display(_entityValue(s)),
       accent: parseHex(c.str('accent')) ?? Ns.ember,
       step: step / (r.max - r.min) * 100,
+      format: (v) => '${fmt(_degrees(v, s), 1)}°',
       actions: [
         for (final m in modes)
           SheetAction(
-            label: _hvacLabels[m]!,
+            label: tr.hvacMode(m)!,
             icon: mdi(_hvacIcons[m]),
             primary: s?.state == m,
             run: () => _call('set_hvac_mode', {'hvac_mode': m}),
@@ -165,8 +160,9 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
         // in the state line, the one place it would otherwise be missing from
         var sub = _stateText(s);
         if (!look.showValue && !off && !broken) {
-          final set = ' · set ${fmt(target, 1)}°';
-          sub = sub.startsWith('Now ') ? sub.replaceFirst(' · ', '$set · ') : '$sub$set';
+          final set = ' · ${tr.climateSet('${fmt(target, 1)}°')}';
+          final cut = sub.indexOf(' · ');
+          sub = cut > 0 ? '${sub.substring(0, cut)}$set${sub.substring(cut)}' : '$sub$set';
         }
         return FillCard(
           height: c.numOr('height', 200),
@@ -186,7 +182,7 @@ class _ClimateCardState extends State<ClimateCard> with EchoMixin {
               : null,
           value: broken || off || !look.showValue ? null : ValueText(fmt(target, 1), unit: '°', color: look.text),
           title: c.titleOr(friendlyName(s, entity)),
-          sub: broken ? 'Unavailable' : sub,
+          sub: broken ? tr.unavailable : sub,
           chips: showPresets
               ? [
                   for (final p in presets.take(4))

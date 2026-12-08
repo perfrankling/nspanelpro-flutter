@@ -4,6 +4,7 @@ import '../config/dashboard.dart';
 import '../ui/theme.dart';
 import 'alarm_card.dart';
 import 'button_card.dart';
+import 'calendar_card.dart';
 import 'camera_card.dart';
 import 'switch_card.dart';
 import 'climate_card.dart';
@@ -12,11 +13,14 @@ import 'cover_card.dart';
 import 'graph_card.dart';
 import 'env.dart';
 import 'light_card.dart';
+import 'markdown_card.dart';
 import 'media_card.dart';
 import 'sensor_card.dart';
 import 'sensors_card.dart';
 import 'status_card.dart';
 import 'weather_card.dart';
+import 'weather_pro_card.dart';
+import '../util/weather.dart';
 
 /// `custom:nspanel-*` -> a widget. Anything else says so rather than
 /// vanishing, so a dashboard that mixes in an unsupported card still shows
@@ -54,11 +58,26 @@ Widget _card(CardConfig c, PanelEnv env) {
     case 'nspanel-status-card':
       return StatusCard(config: c, env: env);
     case 'nspanel-weather-card':
-      return WeatherCard(config: c, env: env);
+      // `style: pro` is native-only: the browser ignores the key and draws
+      // the normal weather card, so a dashboard works in both.
+      return c.str('style') == 'pro'
+          ? WeatherProCard(config: c, env: env)
+          : WeatherCard(config: c, env: env);
+    case 'weather-forecast':
+      // Home Assistant's own weather card, drawn as ours
+      return WeatherCard(config: weatherConfigFromHa(c), env: env);
+    case 'nspanel-calendar-card':
+      return CalendarCard(config: c, env: env);
     case 'nspanel-clock-card':
       return ClockCard(config: c, env: env);
     case 'nspanel-graph-card':
       return GraphCard(config: c, env: env);
+    case 'nspanel-markdown-card':
+      return MarkdownCard(config: c, env: env);
+    case 'markdown':
+      // Home Assistant's own markdown card, drawn as ours: same `content`
+      // and `title`, and `text_only` is our `transparent`.
+      return MarkdownCard(config: markdownConfigFromHa(c), env: env);
     case 'nspanel-screensaver':
       // config for the app, read elsewhere; nothing to draw
       return const SizedBox.shrink();

@@ -10,7 +10,13 @@ import 'package:nspanel_app/ha/transport.dart';
 /// shape as dev/kiosk-mock.js in the cards repo. Service calls mutate its
 /// house and echo back a state_changed, so the round trip is real.
 class FakeHa implements HaTransport {
-  FakeHa(this.states, {this.acceptToken = 'good'}) {
+  FakeHa(
+    this.states, {
+    this.acceptToken = 'good',
+    this.systemLanguage = 'en',
+    this.userLanguage,
+    this.userData = true,
+  }) {
     scheduleMicrotask(
       () => _emit({'type': 'auth_required', 'ha_version': 'test'}),
     );
@@ -18,6 +24,33 @@ class FakeHa implements HaTransport {
 
   final Map<String, Map<String, dynamic>> states;
   final String acceptToken;
+
+  /// get_config's language, and the profile's (null = never picked, as HA
+  /// keeps it). [userData] false is an HA without frontend user data.
+  final String systemLanguage;
+  String? userLanguage;
+  final bool userData;
+  int? _userDataSub;
+
+  /// camera/stream: refused (unknown_command) while both are unset, the URL
+  /// when [streamUrl] is set, and never answered while [streamHangs].
+  String? streamUrl;
+  bool streamHangs = false;
+
+  /// render_template: what HA would make of a template. Null renders it as
+  /// written. [renderTemplateIds] are the live subscriptions, for [rerender].
+  String Function(String template)? renderTemplate;
+  final renderTemplateIds = <int, String>{};
+
+  /// calendar/event/subscribe: refused (an older core) while null, else the
+  /// events per calendar; [pushCalendar] sends them again, as HA does when a
+  /// calendar changes. [calendarSubs] are the live subscriptions.
+  Map<String, List<Map<String, dynamic>>>? calendarEvents;
+  final calendarSubs = <int, String>{};
+
+  /// weather/subscribe_forecast: refused (an older core) while null, else
+  /// this list for any weather entity, sent once on subscribing.
+  List<Map<String, dynamic>>? forecast;
   final _out = StreamController<String>();
   final calls = <String>[];
   final sent = <Map<String, dynamic>>[];
@@ -32,16 +65,120 @@ class FakeHa implements HaTransport {
   final _subs = <int, String>{};
   bool closed = false;
 
+  // ---- the voice pipeline (assist_pipeline/run) ----
+  /// Every binary frame, handler byte included.
+  final binary = <List<int>>[];
+
+  /// Every assist_pipeline/run message.
+  final runs = <Map<String, dynamic>>[];
+
+  /// HA's VAD: after this many audio frames it says the speech ended.
+  /// Null = it never does (the panel's safety timeout has to end it).
+  int? vadAfterFrames;
+
+  /// An error code the pipeline ends with after the speech, instead of an
+  /// answer (`stt-no-text-recognized`, say).
+  String? pipelineError;
+
+  /// Whether the answer asks for a reply without a wake word.
+  bool continueConversation = false;
+
+  /// False: the answer has no speech, so no tts-end.
+  bool speaks = true;
+
+  /// A wake word another device has just claimed: a run carrying this
+  /// `wake_word_phrase` is refused as HA does within its 2 s cooldown.
+  String? claimedPhrase;
+  int? _runId;
+  int _runFrames = 0;
+
   @override
   Stream<String> get messages => _out.stream;
 
   void _emit(Map<String, dynamic> m) => _out.add(jsonEncode(m));
+
+  void _event(String type, [Map<String, dynamic> data = const {}]) => _emit({
+    'id': _runId,
+    'type': 'event',
+    'event': {'type': type, 'data': data, 'timestamp': 'now'},
+  });
+
+  @override
+  void sendBytes(List<int> data) {
+    binary.add(List.of(data));
+    if (_runId == null || data.isEmpty || data.first != 7) return;
+    if (data.length > 1) {
+      _runFrames++;
+      if (_runFrames == vadAfterFrames) _event('stt-vad-end');
+      return;
+    }
+    // the handler byte alone: the panel is done talking
+    final err = pipelineError;
+    if (err != null) {
+      _event('error', {'code': err, 'message': 'fake error $err'});
+      _event('run-end');
+      _runId = null;
+      return;
+    }
+    _event('stt-end', {
+      'stt_output': {'text': 'what time is it'},
+    });
+    _event('intent-start');
+    _event('intent-end', {
+      'intent_output': {
+        'conversation_id': 'conv-${runs.length}',
+        'continue_conversation': continueConversation,
+        'response': {
+          'speech': {
+            'plain': {'speech': 'It is noon'},
+          },
+        },
+      },
+    });
+    if (speaks) {
+      _event('tts-start');
+      _event('tts-end', {
+        'tts_output': {
+          'url': '/api/tts_proxy/x.mp3',
+          'mime_type': 'audio/mpeg',
+        },
+      });
+    }
+    _event('run-end');
+    _runId = null;
+  }
 
   @override
   void send(String data) {
     final msg = (jsonDecode(data) as Map).cast<String, dynamic>();
     sent.add(msg);
     switch (msg['type']) {
+      case 'assist_pipeline/run':
+        runs.add(msg);
+        _runId = msg['id'] as int;
+        _runFrames = 0;
+        _emit({
+          'id': msg['id'],
+          'type': 'result',
+          'success': true,
+          'result': null,
+        });
+        _event('run-start', {
+          'pipeline': 'sammy',
+          'language': 'en',
+          'runner_data': {'stt_binary_handler_id': 7, 'timeout': 300},
+        });
+        final phrase = (msg['input'] as Map?)?['wake_word_phrase'];
+        if (phrase != null && phrase == claimedPhrase) {
+          _event('error', {
+            'code': 'duplicate_wake_up_detected',
+            'message': 'Duplicate wake-up detected for $phrase',
+          });
+          _event('run-end');
+          _runId = null;
+          return;
+        }
+        _event('stt-start');
       case 'auth':
         _emit(
           msg['access_token'] == acceptToken
@@ -65,6 +202,8 @@ class FakeHa implements HaTransport {
         });
       case 'unsubscribe_events':
         _subs.remove(msg['subscription']);
+        renderTemplateIds.remove(msg['subscription']);
+        calendarSubs.remove(msg['subscription']);
         _emit({
           'id': msg['id'],
           'type': 'result',
@@ -160,6 +299,57 @@ class FakeHa implements HaTransport {
           // a beat later, like a real alarm: the card's optimistic label is visible meanwhile
           Timer(const Duration(milliseconds: 50), () => push(id));
         }
+      case 'get_config':
+        _emit({
+          'id': msg['id'],
+          'type': 'result',
+          'success': true,
+          'result': {'language': systemLanguage, 'version': 'test'},
+        });
+      case 'frontend/subscribe_user_data' when userData:
+        _userDataSub = msg['id'] as int;
+        _emit({
+          'id': msg['id'],
+          'type': 'result',
+          'success': true,
+          'result': null,
+        });
+        _emitUserLanguage();
+      case 'calendar/event/subscribe' when calendarEvents != null:
+        final id = msg['id'] as int;
+        calendarSubs[id] = msg['entity_id'] as String;
+        _emit({'id': id, 'type': 'result', 'success': true, 'result': null});
+        _emitCalendar(id);
+      case 'weather/subscribe_forecast' when forecast != null:
+        final id = msg['id'] as int;
+        _emit({'id': id, 'type': 'result', 'success': true, 'result': null});
+        _emit({
+          'id': id,
+          'type': 'event',
+          'event': {'type': msg['forecast_type'], 'forecast': forecast},
+        });
+      case 'camera/stream' when streamHangs:
+        break;
+      case 'camera/stream' when streamUrl != null:
+        _emit({
+          'id': msg['id'],
+          'type': 'result',
+          'success': true,
+          'result': {'url': streamUrl},
+        });
+      case 'render_template':
+        final id = msg['id'] as int;
+        final tpl = msg['template'] as String;
+        renderTemplateIds[id] = tpl;
+        _emit({'id': id, 'type': 'result', 'success': true, 'result': null});
+        _emit({
+          'id': id,
+          'type': 'event',
+          'event': {
+            'result': renderTemplate?.call(tpl) ?? tpl,
+            'listeners': {},
+          },
+        });
       case 'lovelace/config':
         _emit({
           'id': msg['id'],
@@ -186,6 +376,55 @@ class FakeHa implements HaTransport {
           },
         });
     }
+  }
+
+  /// An entity a template reads changed: HA sends every rendering again.
+  void rerender() {
+    for (final e in renderTemplateIds.entries) {
+      _emit({
+        'id': e.key,
+        'type': 'event',
+        'event': {
+          'result': renderTemplate?.call(e.value) ?? e.value,
+          'listeners': {},
+        },
+      });
+    }
+  }
+
+  void _emitCalendar(int id) {
+    _emit({
+      'id': id,
+      'type': 'event',
+      'event': {'events': calendarEvents?[calendarSubs[id]] ?? const []},
+    });
+  }
+
+  /// A calendar changed: HA sends its whole window again.
+  void pushCalendar(String entity) {
+    for (final e in calendarSubs.entries) {
+      if (e.value == entity) _emitCalendar(e.key);
+    }
+  }
+
+  /// The user picks a language in their HA profile.
+  void setUserLanguage(String? code) {
+    userLanguage = code;
+    _emitUserLanguage();
+  }
+
+  void _emitUserLanguage() {
+    final id = _userDataSub;
+    if (id == null) return;
+    _emit({
+      'id': id,
+      'type': 'event',
+      'event': {
+        'value': userLanguage == null
+            ? null
+            : {'language': userLanguage, 'number_format': 'language'},
+      },
+    });
   }
 
   void push(String id) {
@@ -354,6 +593,25 @@ void main() {
     await unsub();
     expect(fake.sent.any((m) => m['type'] == 'unsubscribe_events'), isTrue);
   });
+
+  test(
+    'binary frames carry the handler id first, and not while offline',
+    () async {
+      conn.sendBinary(7, [1, 2]);
+      final ready = Completer<void>();
+      conn.onReady = ready.complete;
+      await conn.start();
+      await ready.future;
+      expect(fake.binary, isEmpty, reason: 'nothing before auth');
+
+      conn.sendBinary(7, [1, 2, 3]);
+      conn.sendBinary(7, const []);
+      expect(fake.binary, [
+        [7, 1, 2, 3],
+        [7],
+      ]);
+    },
+  );
 
   test('a rejected token is reported and not retried', () async {
     final bad = HaConnection(

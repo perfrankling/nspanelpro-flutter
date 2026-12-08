@@ -35,7 +35,7 @@ jobs:
           # pinned: the version the app is written and tested against (see
           # CLAUDE.md). "Latest stable" let a new Flutter deprecate
           # package:flutter/material.dart under us and fail the analyze step.
-          flutter-version: 3.47.7
+          flutter-version: 3.50.2
           cache: true
 
       - name: Signing key

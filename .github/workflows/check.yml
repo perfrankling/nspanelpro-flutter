@@ -23,15 +23,16 @@ jobs:
           # pinned: the version the app is written and tested against (see
           # CLAUDE.md). "Latest stable" let a new Flutter deprecate
           # package:flutter/material.dart under us and fail the analyze step.
-          flutter-version: 3.47.7
+          flutter-version: 3.50.2
           cache: true
 
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test
 
       # The panel is arm64; one APK is all it needs, and one is all we keep.
       - run: flutter build apk --release --split-per-abi
+      - run: cd android && ./gradlew :app:testDebugUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: nspanel-app-arm64

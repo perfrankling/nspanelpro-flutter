@@ -6,6 +6,7 @@ import '../ha/history.dart';
 import '../ha/states.dart';
 import '../util/fmt.dart';
 import 'info_shell.dart';
+import 'sheet.dart';
 import 'theme.dart';
 
 /// A sensor on a graph: which, what to call it, how to show its value, and
@@ -217,12 +218,14 @@ Future<void> showGraphView(
     barrierColor: Ns.ground.withValues(alpha: .82),
     transitionDuration: const Duration(milliseconds: 160),
     transitionBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
-    pageBuilder: (_, _, _) => _GraphView(
-      env: env,
-      items: items.take(graphMax).toList(),
-      title: title,
-      hours: graphRanges.any((r) => r.$1 == hours) ? hours : 24,
-      band: band ?? items.length == 1,
+    pageBuilder: (_, _, _) => AutoClose(
+      child: _GraphView(
+        env: env,
+        items: items.take(graphMax).toList(),
+        title: title,
+        hours: graphRanges.any((r) => r.$1 == hours) ? hours : 24,
+        band: band ?? items.length == 1,
+      ),
     ),
   );
 }
@@ -323,10 +326,7 @@ class _GraphViewState extends State<_GraphView> {
                             ],
                           ),
                         ),
-                        _Square(
-                          onTap: () => Navigator.of(context).pop(),
-                          child: const Icon(Icons.close, color: Ns.text, size: 26),
-                        ),
+                        const RoundClose(),
                       ],
                     ),
                     const SizedBox(height: 12),

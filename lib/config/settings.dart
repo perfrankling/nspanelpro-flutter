@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/strings.dart';
+
 /// Where Home Assistant is and how to prove who we are. Stored on the panel
 /// and nowhere else.
 class Settings {
@@ -21,7 +23,18 @@ class Settings {
     this.overrides,
     this.brightness,
     this.updateCheckMinutes,
-  });
+    this.voice,
+    this.volumes,
+    int textSize = 100,
+    this.language = '',
+    this.haLanguage = '',
+    int returnAfter = 0,
+    int popupTimeout = 30,
+  }) {
+    this.textSize = textSize;
+    this.returnAfter = returnAfter;
+    this.popupTimeout = popupTimeout;
+  }
 
   String url;
   String token;
@@ -76,6 +89,58 @@ class Settings {
         100000,
       );
 
+  /// Voice: {enabled, wake_word, pipeline, status_entity, cutoff, sounds}.
+  /// Null = no microphone at all. Also under `voice` in setup.json.
+  Map<String, dynamic>? voice;
+
+  /// The mix, in percent of the speaker's volume: {notifications, speech,
+  /// assistant}. Also under `volumes` in setup.json.
+  Map<String, dynamic>? volumes;
+
+  int _volume(String key, int fallback) =>
+      ((volumes?[key] as num?)?.round() ?? fallback).clamp(0, 100);
+
+  /// Built-in sounds and audio files: the notify entity, the alarm card.
+  int get notificationVolume => _volume('notifications', 100);
+
+  /// Spoken words: announcements and the assistant's answers.
+  int get speechVolume => _volume('speech', 100);
+
+  /// The assistant's own sounds: the listening pling, "got it", the oops.
+  int get assistantVolume => _volume('assistant', 70);
+
+  /// On when there is a voice block that does not say `enabled: false`.
+  bool get voiceEnabled => voice != null && voice!['enabled'] != false;
+
+  /// URL of the microWakeWord JSON, usually `/local/wakewords/x.json` on HA;
+  /// empty = no wake word, only the button on HA's device page.
+  String get voiceWakeWord => voice?['wake_word']?.toString().trim() ?? '';
+
+  /// More wake word JSONs for the select on the device page.
+  List<String> get voiceWakeWords => [
+    for (final u in (voice?['wake_words'] as List?) ?? const [])
+      if (u.toString().trim().isNotEmpty) u.toString().trim(),
+  ];
+
+  /// An Assist pipeline id; empty = HA's preferred pipeline.
+  String get voicePipeline => voice?['pipeline']?.toString().trim() ?? '';
+
+  /// An input_select with the options idle/listening/thinking/responding
+  /// that the panel keeps up to date; empty = none.
+  String get voiceStatusEntity =>
+      voice?['status_entity']?.toString().trim() ?? '';
+
+  /// Overrides the model's own probability_cutoff, for tuning.
+  double? get voiceCutoff => (voice?['cutoff'] as num?)?.toDouble();
+
+  /// The assistant's name on the voice overlay ("Sammy AI"); empty is
+  /// "Assist".
+  String get voiceName => voice?['name']?.toString().trim() ?? '';
+
+  /// The listening chime and the error buzz.
+  bool get voiceSounds =>
+      voice?['sounds'] is bool ? voice!['sounds'] as bool : true;
+
   bool get touchSound =>
       feedback?['sound'] is bool ? feedback!['sound'] as bool : true;
   bool get touchVibrate =>
@@ -92,6 +157,42 @@ class Settings {
       ? null
       : mqtt!['password'].toString();
   bool get hasMqtt => mqttHost.isNotEmpty;
+
+  /// As the setup screen shows it. The port has to be in there, because that
+  /// one field is all the screen saves.
+  String get mqttAddress =>
+      mqttPort == 1883 ? mqttHost : '$mqttHost:$mqttPort';
+
+  /// Everything but the screensaver's text, in percent of the normal size.
+  int get textSize => _textSize;
+  set textSize(int v) => _textSize = v.clamp(minTextSize, maxTextSize);
+  int _textSize = 100;
+  static const minTextSize = 80, maxTextSize = 140;
+
+  /// The panel's language: `en`, `nl`, `de`, or empty to follow Home
+  /// Assistant. Panel-only, like the text size; the select on the device
+  /// page and setup.json's `language` set it.
+  String language;
+
+  /// The language Home Assistant last said it speaks, kept so the panel
+  /// starts in it before the websocket is up.
+  String haLanguage;
+
+  /// The language to draw in now: the panel's own, else HA's, else English.
+  Lang get lang => langFromCode(language) ?? langFromCode(haLanguage) ?? Lang.en;
+
+  /// Seconds another app may have the screen before this one comes back in
+  /// front; 0 is never. Panel-only, like the text size.
+  int get returnAfter => _returnAfter;
+  set returnAfter(int v) => _returnAfter = v.clamp(0, maxReturnAfter);
+  int _returnAfter = 0;
+  static const maxReturnAfter = 3600;
+
+  /// Seconds untouched before a long-press page closes itself; 0 is never.
+  int get popupTimeout => _popupTimeout;
+  set popupTimeout(int v) => _popupTimeout = v.clamp(0, maxPopupTimeout);
+  int _popupTimeout = 30;
+  static const maxPopupTimeout = 600;
 
   /// Lovelace url_path of the dashboard to render; empty = the default one.
   String dashboard;
@@ -112,6 +213,17 @@ class Settings {
   static const _kOverrides = 'overrides';
   static const _kBrightness = 'brightness';
   static const _kUpdateMinutes = 'update_check_minutes';
+  static const _kVoice = 'voice';
+  static const _kVolumes = 'volumes';
+  static const _kTextSize = 'text_size';
+  static const _kLanguage = 'language';
+  static const _kHaLanguage = 'ha_language';
+  static const _kReturnAfter = 'return_after';
+  static const _kPopupTimeout = 'popup_timeout';
+
+  /// `nl`, `NL`, `nl-BE` -> `nl`; `auto`, empty, or a language the panel
+  /// does not speak -> empty, which follows Home Assistant.
+  static String _languageSetting(String? v) => langFromCode(v)?.name ?? '';
 
   static Map<String, dynamic>? _map(SharedPreferences p, String key) {
     final raw = p.getString(key);
@@ -142,53 +254,76 @@ class Settings {
       final j = jsonDecode(await f.readAsString());
       await f.delete();
       if (j is! Map) return false;
-      // Partial: only the keys present are changed, so a file with just
-      // `screensaver` in it adjusts the screensaver and touches nothing else.
-      final current = await load();
-      final url = j['url']?.toString().trim() ?? current?.url ?? '';
-      final token = j['token']?.toString().trim() ?? current?.token ?? '';
-      if (url.isEmpty || token.isEmpty) return false;
-      final s = Settings(
-        url: url,
-        token: token,
-        dashboard: j.containsKey('dashboard')
-            ? (j['dashboard']?.toString().trim() ?? '')
-            : (current?.dashboard ?? ''),
-        cachedConfig: current?.cachedConfig,
-        screensaver: j.containsKey('screensaver')
-            ? (j['screensaver'] is Map
-                  ? (j['screensaver'] as Map).cast<String, dynamic>()
-                  : null)
-            : current?.screensaver,
-        mqtt: j.containsKey('mqtt')
-            ? (j['mqtt'] is Map
-                  ? (j['mqtt'] as Map).cast<String, dynamic>()
-                  : null)
-            : current?.mqtt,
-        name: j['name']?.toString().trim() ?? current?.name ?? 'NSPanel',
-        ttsEngine:
-            j['tts_engine']?.toString().trim() ?? current?.ttsEngine ?? '',
-        feedback: j.containsKey('feedback')
-            ? (j['feedback'] is Map
-                  ? (j['feedback'] as Map).cast<String, dynamic>()
-                  : null)
-            : current?.feedback,
-        overrides: current?.overrides,
-        brightness: j.containsKey('brightness')
-            ? (j['brightness'] is Map
-                  ? (j['brightness'] as Map).cast<String, dynamic>()
-                  : null)
-            : current?.brightness,
-        updateCheckMinutes: j.containsKey('update_check_minutes')
-            ? (j['update_check_minutes'] as num?)?.toInt()
-            : current?.updateCheckMinutes,
-      );
+      final s = fromSetup(j.cast<String, dynamic>(), await load());
+      if (s == null) return false;
       await s.save();
       return true;
     } catch (e) {
       debugPrint('setup.json: $e');
       return false;
     }
+  }
+
+  /// setup.json on top of what the panel has. Partial: only the keys present
+  /// are changed, so a file with just `screensaver` in it adjusts the
+  /// screensaver and touches nothing else. Null without a url and a token.
+  static Settings? fromSetup(Map<String, dynamic> j, Settings? current) {
+    final url = j['url']?.toString().trim() ?? current?.url ?? '';
+    final token = j['token']?.toString().trim() ?? current?.token ?? '';
+    if (url.isEmpty || token.isEmpty) return null;
+    return Settings(
+      url: url,
+      token: token,
+      dashboard: j.containsKey('dashboard')
+          ? (j['dashboard']?.toString().trim() ?? '')
+          : (current?.dashboard ?? ''),
+      cachedConfig: current?.cachedConfig,
+      screensaver: j.containsKey('screensaver')
+          ? (j['screensaver'] is Map
+                ? (j['screensaver'] as Map).cast<String, dynamic>()
+                : null)
+          : current?.screensaver,
+      mqtt: j.containsKey('mqtt')
+          ? (j['mqtt'] is Map
+                ? (j['mqtt'] as Map).cast<String, dynamic>()
+                : null)
+          : current?.mqtt,
+      name: j['name']?.toString().trim() ?? current?.name ?? 'NSPanel',
+      ttsEngine: j['tts_engine']?.toString().trim() ?? current?.ttsEngine ?? '',
+      feedback: j.containsKey('feedback')
+          ? (j['feedback'] is Map
+                ? (j['feedback'] as Map).cast<String, dynamic>()
+                : null)
+          : current?.feedback,
+      overrides: current?.overrides,
+      brightness: j.containsKey('brightness')
+          ? (j['brightness'] is Map
+                ? (j['brightness'] as Map).cast<String, dynamic>()
+                : null)
+          : current?.brightness,
+      updateCheckMinutes: j.containsKey('update_check_minutes')
+          ? (j['update_check_minutes'] as num?)?.toInt()
+          : current?.updateCheckMinutes,
+      voice: j.containsKey('voice')
+          ? (j['voice'] is Map
+                ? (j['voice'] as Map).cast<String, dynamic>()
+                : null)
+          : current?.voice,
+      volumes: j.containsKey('volumes')
+          ? (j['volumes'] is Map
+                ? (j['volumes'] as Map).cast<String, dynamic>()
+                : null)
+          : current?.volumes,
+      textSize: (j['text_size'] as num?)?.toInt() ?? current?.textSize ?? 100,
+      language: j.containsKey('language')
+          ? _languageSetting(j['language']?.toString())
+          : current?.language ?? '',
+      haLanguage: current?.haLanguage ?? '',
+      returnAfter:
+          (j['return_after'] as num?)?.toInt() ?? current?.returnAfter ?? 0,
+      popupTimeout:
+          (j['popup_timeout'] as num?)?.toInt() ?? current?.popupTimeout ?? 30,
+    );
   }
 
   static Future<Settings?> load() async {
@@ -211,6 +346,13 @@ class Settings {
       overrides: _map(p, _kOverrides),
       brightness: _map(p, _kBrightness),
       updateCheckMinutes: p.getInt(_kUpdateMinutes),
+      voice: _map(p, _kVoice),
+      volumes: _map(p, _kVolumes),
+      textSize: p.getInt(_kTextSize) ?? 100,
+      language: p.getString(_kLanguage) ?? '',
+      haLanguage: p.getString(_kHaLanguage) ?? '',
+      returnAfter: p.getInt(_kReturnAfter) ?? 0,
+      popupTimeout: p.getInt(_kPopupTimeout) ?? 30,
     );
   }
 
@@ -226,12 +368,19 @@ class Settings {
     } else {
       await p.setInt(_kUpdateMinutes, updateCheckMinutes!);
     }
+    await p.setInt(_kTextSize, textSize);
+    await p.setString(_kLanguage, language);
+    await p.setString(_kHaLanguage, haLanguage);
+    await p.setInt(_kReturnAfter, returnAfter);
+    await p.setInt(_kPopupTimeout, popupTimeout);
     final maps = {
       _kSaver: screensaver,
       _kMqtt: mqtt,
       _kFeedback: feedback,
       _kOverrides: overrides,
       _kBrightness: brightness,
+      _kVoice: voice,
+      _kVolumes: volumes,
     };
     for (final e in maps.entries) {
       if (e.value == null) {
@@ -257,9 +406,16 @@ class Settings {
     await p.remove(_kSaver);
     await p.remove(_kMqtt);
     await p.remove(_kName);
+    await p.remove(_kTextSize);
+    await p.remove(_kLanguage);
+    await p.remove(_kHaLanguage);
+    await p.remove(_kReturnAfter);
+    await p.remove(_kPopupTimeout);
     await p.remove(_kTts);
     await p.remove(_kOverrides);
     await p.remove(_kBrightness);
+    await p.remove(_kVoice);
+    await p.remove(_kVolumes);
   }
 
   /// The dashboard's url_path, however it was typed. People paste what the

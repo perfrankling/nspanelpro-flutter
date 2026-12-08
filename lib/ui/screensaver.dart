@@ -6,30 +6,8 @@ import 'package:flutter/material.dart';
 
 import '../config/screensaver.dart';
 import 'theme.dart';
+import '../l10n/strings.dart';
 
-const _months = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-const _days = [
-  'Monday',
-  'Tuesday',
-  'Wednesday',
-  'Thursday',
-  'Friday',
-  'Saturday',
-  'Sunday',
-];
 
 /// What the panel shows when nobody is using it: a photo, and a clock that
 /// wanders so nothing burns in. Any touch wakes it; so does the proximity
@@ -45,9 +23,14 @@ class Screensaver extends StatefulWidget {
     required this.config,
     required this.onWake,
     this.imageProvider,
+    this.weather,
   });
   final ScreensaverConfig config;
   final VoidCallback onWake;
+
+  /// Shown in the clock's panel, under the date - or on its own when the
+  /// clock is off. Built by the caller, which has the connection to HA.
+  final Widget? weather;
 
   /// Where a photo URL becomes an image; tests hand in a MemoryImage.
   final ImageProvider Function(String url)? imageProvider;
@@ -175,8 +158,10 @@ class _ScreensaverState extends State<Screensaver> {
   @override
   Widget build(BuildContext context) {
     final cfg = widget.config;
-    final hh = _now.hour.toString().padLeft(2, '0');
     final mm = _now.minute.toString().padLeft(2, '0');
+    final hh = cfg.hour24
+        ? _now.hour.toString().padLeft(2, '0')
+        : (_now.hour % 12 == 0 ? 12 : _now.hour % 12).toString();
 
     return Listener(
       behavior: HitTestBehavior.opaque,
@@ -224,18 +209,22 @@ class _ScreensaverState extends State<Screensaver> {
                 ),
               ),
             ),
-          if (cfg.clock)
+          if (cfg.clock || widget.weather != null)
             AnimatedAlign(
               alignment: _spot,
               duration: const Duration(milliseconds: 800),
               curve: Curves.easeInOutCubic,
               child: _FrostedClock(
-                time: '$hh:$mm',
-                date: cfg.clockDate
-                    ? '${_days[_now.weekday - 1]} ${_now.day} ${_months[_now.month - 1]}'
+                time: cfg.clock ? '$hh:$mm' : null,
+                suffix: cfg.clock && !cfg.hour24
+                    ? (_now.hour < 12 ? 'am' : 'pm')
+                    : null,
+                date: cfg.clock && cfg.clockDate
+                    ? L.of(context).longDate(_now)
                     : null,
                 frost: cfg.frost,
                 size: cfg.clockSize,
+                extra: widget.weather,
               ),
             ),
         ],
@@ -250,10 +239,16 @@ class _FrostedClock extends StatelessWidget {
     required this.date,
     required this.frost,
     required this.size,
+    this.suffix,
+    this.extra,
   });
-  final String time;
+  final String? time;
+
+  /// am / pm on a 12-hour clock, drawn smaller beside the digits.
+  final String? suffix;
   final String? date;
   final bool frost;
+  final Widget? extra;
 
   /// The digits' height; everything else is a proportion of it, so the
   /// 64 px default and a 120 px clock look like the same thing at two sizes.
@@ -276,24 +271,39 @@ class _FrostedClock extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            time,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: size,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -2.5 * k,
-              height: 1,
-              fontFeatures: Ns.tabular,
-              shadows: const [
-                Shadow(
-                  offset: Offset(0, 1),
-                  blurRadius: 6,
-                  color: Color(0x80000000),
-                ),
-              ],
+          if (time != null)
+            Text.rich(
+              TextSpan(
+                text: time!,
+                children: [
+                  if (suffix != null)
+                    TextSpan(
+                      text: ' $suffix',
+                      style: TextStyle(
+                        fontSize: size * .4,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0,
+                        color: Colors.white.withValues(alpha: .7),
+                      ),
+                    ),
+                ],
+              ),
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: size,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -2.5 * k,
+                height: 1,
+                fontFeatures: Ns.tabular,
+                shadows: const [
+                  Shadow(
+                    offset: Offset(0, 1),
+                    blurRadius: 6,
+                    color: Color(0x80000000),
+                  ),
+                ],
+              ),
             ),
-          ),
           if (date != null) SizedBox(height: 6 * k),
           if (date != null)
             Text(
@@ -311,6 +321,10 @@ class _FrostedClock extends StatelessWidget {
                 ],
               ),
             ),
+          if (extra != null) ...[
+            if (time != null) SizedBox(height: 10 * k),
+            extra!,
+          ],
         ],
       ),
     );

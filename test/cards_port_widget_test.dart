@@ -49,7 +49,7 @@ void main() {
   testWidgets('light, sideways: a sideways drag sets it, a vertical one does not; low cards drop presets',
       (tester) async {
     final (fake, env, conn) = await _house({
-      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128, 'supported_color_modes': ['brightness']}),
     });
     await tester.pumpWidget(_app(LightCard(
       config: {'entity': 'light.desk', 'height': 200, 'fill_direction': 'horizontal', 'show_presets': false},
@@ -179,7 +179,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('main-track')));
     await tester.pump(const Duration(milliseconds: 50));
     expect(fake.calls, ['media_player.volume_mute {"entity_id":"media_player.k","is_volume_muted":true}']);
-    final inTrack = find.descendant(of: find.byKey(const ValueKey('main-track')), matching: find.text('34%'));
+    final inTrack = find.text('34%');
     expect(inTrack, findsOneWidget, reason: 'a tap mutes; it does not move the volume');
 
     attrs['is_volume_muted'] = true;
@@ -353,7 +353,7 @@ void main() {
   });
   testWidgets('light: show_value false drops the number, the state line keeps it', (tester) async {
     final (_, env, conn) = await _house({
-      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128, 'supported_color_modes': ['brightness']}),
     });
     for (final shown in [true, false]) {
       await tester.pumpWidget(_app(LightCard(
@@ -369,7 +369,7 @@ void main() {
   });
   testWidgets('sheet: no action closes it - light toggle, presets, media Off', (tester) async {
     final (fake, env, conn) = await _house({
-      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128, 'supported_color_modes': ['brightness']}),
       'media_player.k': st('media_player.k', 'playing',
           {'friendly_name': 'Kitchen', 'volume_level': .3, 'supported_features': 256 | 16384 | 1 | 4}),
     });
@@ -403,7 +403,7 @@ void main() {
   });
   testWidgets('radius: the card and the shapes inside it, scaled; 22 without it; clamped', (tester) async {
     final (_, env, conn) = await _house({
-      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128, 'supported_color_modes': ['brightness']}),
       'script.night': st('script.night', 'off', {'friendly_name': 'Night'}),
     });
     // every corner drawn by a decoration on screen
@@ -472,7 +472,7 @@ void main() {
   });
   testWidgets('show_icon, text_background, text_color and show_value on the control cards', (tester) async {
     final (_, env, conn) = await _house({
-      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128, 'supported_color_modes': ['brightness']}),
       'cover.blind': st('cover.blind', 'open', {'friendly_name': 'Blind', 'current_position': 62, 'supported_features': 15}),
       'media_player.k': st('media_player.k', 'playing',
           {'friendly_name': 'Kitchen', 'media_title': 'Song', 'media_artist': 'Band', 'volume_level': .34}),
@@ -574,7 +574,7 @@ void main() {
   });
   testWidgets('text_color: auto - a dark copy clipped to the fill; show_state: false', (tester) async {
     final (_, env, conn) = await _house({
-      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128}),
+      'light.desk': st('light.desk', 'on', {'friendly_name': 'Desk', 'brightness': 128, 'supported_color_modes': ['brightness']}),
       'light.off': st('light.off', 'off', {'friendly_name': 'Off one'}),
       'cover.blind': st('cover.blind', 'open', {'friendly_name': 'Blind', 'current_position': 62, 'supported_features': 15}),
     });

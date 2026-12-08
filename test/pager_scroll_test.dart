@@ -19,8 +19,8 @@ void main() {
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(480, 480));
     final fake = FakeHa({
-      'light.a': st('light.a', 'on', {'friendly_name': 'Sideways', 'brightness': 128}),
-      'light.b': st('light.b', 'on', {'friendly_name': 'Upright', 'brightness': 128}),
+      'light.a': st('light.a', 'on', {'friendly_name': 'Sideways', 'brightness': 128, 'supported_color_modes': ['brightness']}),
+      'light.b': st('light.b', 'on', {'friendly_name': 'Upright', 'brightness': 128, 'supported_color_modes': ['brightness']}),
     });
     final states = HaStates();
     final conn = HaConnection(transportFactory: () async => fake, token: 'good', states: states);

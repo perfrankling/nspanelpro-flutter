@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../config/settings.dart';
 import 'client.dart';
 
 /// The panel as a Home Assistant device, over MQTT discovery.
@@ -39,6 +40,8 @@ class PanelBridge {
     this.onWake,
     this.onInstall,
     this.onSetting,
+    this.onVoiceStart,
+    this.wakeWords,
   });
 
   final MqttClient mqtt;
@@ -57,6 +60,12 @@ class PanelBridge {
   final VoidCallback? onWake;
   final VoidCallback? onInstall;
 
+  /// The "Start conversation" button: talk without the wake word.
+  final VoidCallback? onVoiceStart;
+
+  /// The wake word select's options, asked at every announcement.
+  final List<String> Function()? wakeWords;
+
   /// A panel setting changed from HA's device page: the object name and the
   /// raw payload. `settings_reset` is the button.
   final void Function(String object, String value)? onSetting;
@@ -74,7 +83,46 @@ class PanelBridge {
     'brightness_max',
     'brightness_daylight',
     'update_interval',
+    'text_size',
+    'language',
+    'return_after',
+    'popup_timeout',
+    'voice_enabled',
+    'wake_word',
+    'notification_volume',
+    'speech_volume',
+    'assistant_volume',
   ];
+
+  /// What the voice sensor can say; `off` is no microphone.
+  static const voiceStates = [
+    'off',
+    'idle',
+    'listening',
+    'thinking',
+    'responding',
+  ];
+
+  /// The language select's options, each in its own language so whoever
+  /// picks one can read it; the first follows Home Assistant.
+  static const languageOptions = {
+    '': 'Home Assistant',
+    'en': 'English',
+    'nl': 'Nederlands',
+    'de': 'Deutsch',
+  };
+
+  /// A panel language code (empty = follow HA) as the select shows it.
+  static String languageOption(String code) =>
+      languageOptions[code] ?? languageOptions['']!;
+
+  /// The select's option back to a code; null for anything else.
+  static String? languageCode(String option) {
+    for (final e in languageOptions.entries) {
+      if (e.value == option) return e.key;
+    }
+    return null;
+  }
 
   String get base => 'nspanel/$deviceId';
   String get availabilityTopic => '$base/availability';
@@ -159,6 +207,37 @@ class PanelBridge {
         'icon': 'mdi:volume-high',
         'unit_of_measurement': '%',
       }, command: true),
+      // the mix on top of Volume: what each kind of sound gets of it
+      'number/$deviceId/notification_volume': e('notification_volume', {
+        'name': 'Notification volume',
+        'min': 0,
+        'max': 100,
+        'step': 1,
+        'mode': 'slider',
+        'icon': 'mdi:bell-ring',
+        'unit_of_measurement': '%',
+        ...conf,
+      }, command: true),
+      'number/$deviceId/speech_volume': e('speech_volume', {
+        'name': 'Speech volume',
+        'min': 0,
+        'max': 100,
+        'step': 1,
+        'mode': 'slider',
+        'icon': 'mdi:account-voice',
+        'unit_of_measurement': '%',
+        ...conf,
+      }, command: true),
+      'number/$deviceId/assistant_volume': e('assistant_volume', {
+        'name': 'Assistant sounds volume',
+        'min': 0,
+        'max': 100,
+        'step': 1,
+        'mode': 'slider',
+        'icon': 'mdi:music-note',
+        'unit_of_measurement': '%',
+        ...conf,
+      }, command: true),
       'notify/$deviceId/announce': {
         'name': 'Announce',
         'unique_id': 'nspanel_${deviceId}_announce',
@@ -175,6 +254,33 @@ class PanelBridge {
         'device': _device,
         'icon': 'mdi:stop',
       },
+      // voice: what the assistant is doing, a button to start talking
+      // without the wake word, and the microphone on/off
+      'sensor/$deviceId/voice': e('voice', {
+        'name': 'Voice',
+        'device_class': 'enum',
+        'options': voiceStates,
+        'icon': 'mdi:account-voice',
+      }),
+      'button/$deviceId/voice_start': {
+        'name': 'Start conversation',
+        'unique_id': 'nspanel_${deviceId}_voice_start',
+        'command_topic': '$base/voice_start/set',
+        'availability_topic': availabilityTopic,
+        'device': _device,
+        'icon': 'mdi:microphone-message',
+      },
+      'switch/$deviceId/voice_enabled': e('voice_enabled', {
+        'name': 'Voice assistant',
+        'icon': 'mdi:microphone',
+        ...conf,
+      }, command: true),
+      'select/$deviceId/wake_word': e('wake_word', {
+        'name': 'Wake word',
+        'options': wakeWords?.call() ?? const ['Off'],
+        'icon': 'mdi:account-voice',
+        ...conf,
+      }, command: true),
       'sensor/$deviceId/rssi': e('rssi', {
         'name': 'Wi-Fi signal',
         'device_class': 'signal_strength',
@@ -215,7 +321,7 @@ class PanelBridge {
         'name': 'Idle timeout',
         'min': 10,
         'max': 86400,
-        'step': 10,
+        'step': 1,
         'mode': 'box',
         'unit_of_measurement': 's',
         'icon': 'mdi:timer-sand',
@@ -230,10 +336,46 @@ class PanelBridge {
         'name': 'Sleep after',
         'min': 0,
         'max': 86400,
-        'step': 10,
+        'step': 1,
         'mode': 'box',
         'unit_of_measurement': 's',
         'icon': 'mdi:weather-night',
+        ...conf,
+      }, command: true),
+      'number/$deviceId/text_size': e('text_size', {
+        'name': 'Text size',
+        'min': Settings.minTextSize,
+        'max': Settings.maxTextSize,
+        'step': 5,
+        'mode': 'slider',
+        'unit_of_measurement': '%',
+        'icon': 'mdi:format-size',
+        ...conf,
+      }, command: true),
+      'select/$deviceId/language': e('language', {
+        'name': 'Language',
+        'options': languageOptions.values.toList(),
+        'icon': 'mdi:translate',
+        ...conf,
+      }, command: true),
+      'number/$deviceId/return_after': e('return_after', {
+        'name': 'Return to dashboard after',
+        'min': 0,
+        'max': Settings.maxReturnAfter,
+        'step': 1,
+        'mode': 'box',
+        'unit_of_measurement': 's',
+        'icon': 'mdi:keyboard-return',
+        ...conf,
+      }, command: true),
+      'number/$deviceId/popup_timeout': e('popup_timeout', {
+        'name': 'Close popups after',
+        'min': 0,
+        'max': Settings.maxPopupTimeout,
+        'step': 1,
+        'mode': 'box',
+        'unit_of_measurement': 's',
+        'icon': 'mdi:timer-outline',
         ...conf,
       }, command: true),
       'number/$deviceId/proximity_delta': e('proximity_delta', {
@@ -324,6 +466,7 @@ class PanelBridge {
       (_, v) => onScreensaver?.call(v.trim().toUpperCase() == 'ON'),
     );
     mqtt.subscribe('$base/stop/set', (_, _) => onStop?.call());
+    mqtt.subscribe('$base/voice_start/set', (_, _) => onVoiceStart?.call());
     mqtt.subscribe('$base/update/set', (_, v) {
       if (v.trim().toLowerCase() == 'install') onInstall?.call();
     });
@@ -434,6 +577,9 @@ class PanelBridge {
   );
 
   void screensaver(bool on) => _set('screensaver', on ? 'ON' : 'OFF');
+
+  /// One of [voiceStates].
+  void voice(String state) => _set('voice', state);
 
   /// The current value of one of [settingObjects], as HA should show it.
   void setting(String object, String value) => _set(object, value);

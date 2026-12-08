@@ -1,6 +1,16 @@
 package nl.mennovanhout.nspanel_app
 
 import android.content.ComponentName
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.pm.PackageManager
+import android.app.ActivityManager
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,8 +33,132 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import nl.mennovanhout.nspanel_app.voice.VoiceEngine
 
 class MainActivity : FlutterActivity() {
+    private lateinit var touchGuard: WakeTouchGuard
+    private var displayEvents: EventChannel.EventSink? = null
+    private var saverVisible = false
+    private var nativeIdleTimeout: Int? = null
+    private var displayLock: PowerManager.WakeLock? = null
+    private val awakeHold = DisplayAwakeHold(
+        acquire = {
+            // NSPanel firmware can drop WindowManager's KEEP_SCREEN_ON lock
+            // after waking. Hold our own while the app owns the awake display.
+            // No ACQUIRE_CAUSES_WAKEUP: sleep events must remain authoritative.
+            @Suppress("DEPRECATION")
+            val lock = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                PowerManager.ON_AFTER_RELEASE, "nspanel:display")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            displayLock = lock
+        },
+        release = {
+            displayLock?.let { if (it.isHeld) it.release() }
+            displayLock = null
+        })
+    private fun updateAwakeHold() {
+        awakeHold.update(nativeIdleTimeout != null, foreground, power.isInteractive)
+    }
+    private var foreground = true
+    private var fingers = 0
+    private var lastTouch: MotionEvent? = null
+    private var receiverRegistered = false
+    private val displayHandler = Handler(Looper.getMainLooper())
+    private var lifecycleGeneration = 0
+    private val power get() = getSystemService(Context.POWER_SERVICE) as PowerManager
+
+    private fun emitDisplay(kind: String) {
+        displayEvents?.success(mapOf("kind" to kind, "interactive" to power.isInteractive,
+            "foreground" to foreground, "fingers" to fingers))
+    }
+
+    private fun cancelTouch() {
+        lastTouch?.let { previous ->
+            val cancel = MotionEvent.obtain(previous)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+        }
+        fingers = 0
+        lastTouch?.recycle()
+        lastTouch = null
+    }
+
+    private fun syncScreen() {
+        updateAwakeHold()
+        if (!::touchGuard.isInitialized) return
+        val on = power.isInteractive
+        val wentOff = touchGuard.interactive && !on
+        if (touchGuard.screen(on)) cancelTouch()
+        else if (wentOff) {
+            fingers = 0
+            lastTouch?.recycle()
+            lastTouch = null
+        }
+    }
+
+    private val displayReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            syncScreen()
+            if (intent.action == "android.system.gestures.touchDown") {
+                if (!power.isInteractive && foreground) emitDisplay("wake")
+            } else {
+                emitDisplay("screen")
+            }
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // A binder call per move is real work on this SoC; the screen does not
+        // change state mid-gesture without a broadcast or a DOWN/UP to see it.
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) syncScreen()
+        val start = event.actionMasked == MotionEvent.ACTION_DOWN
+        val finish = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        val wasSaver = saverVisible
+        val allow = touchGuard.allow(start, finish, event.downTime, wasSaver)
+        fingers = when (event.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0
+            MotionEvent.ACTION_POINTER_UP -> event.pointerCount - 1
+            else -> event.pointerCount
+        }
+        // All physical fingers inhibit idle, including a swallowed wake gesture.
+        // MOVE need not cross the channel: DOWN/UP already bracket its lifetime.
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) emitDisplay("touch")
+        if (start && (!power.isInteractive || wasSaver)) {
+            if (power.isInteractive) touchGuard.protect()
+            emitDisplay("wake")
+        }
+        if (!allow) return true
+        lastTouch?.recycle()
+        lastTouch = if (finish) null else MotionEvent.obtain(event)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleGeneration++
+        foreground = true
+        syncScreen()
+        emitDisplay("lifecycle")
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val generation = ++lifecycleGeneration
+        // SCREEN_OFF and onPause may arrive in either order. Sleeping our own
+        // activity must keep the sensor alive; another foreground app must not.
+        displayHandler.postDelayed({
+            if (generation == lifecycleGeneration && power.isInteractive) {
+                foreground = false
+                updateAwakeHold()
+                if (::touchGuard.isInitialized && touchGuard.cancel()) cancelTouch()
+                fingers = 0
+                emitDisplay("lifecycle")
+            }
+        }, 200)
+    }
+
     private var proximityListener: SensorEventListener? = null
     private var lightListener: SensorEventListener? = null
 
@@ -38,6 +172,33 @@ class MainActivity : FlutterActivity() {
     // Held while the screensaver has put the display to sleep, so the SoC
     // keeps feeding the proximity sensor and the MQTT socket in the dark.
     private var cpuLock: PowerManager.WakeLock? = null
+
+    // Voice: the microphone and the wake word (voice/VoiceEngine.kt). Dart
+    // owns the conversation; this side only listens and forwards audio.
+    private var voiceEvents: EventChannel.EventSink? = null
+    private var voice: VoiceEngine? = null
+    private var voicePending: (() -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun emitVoice(event: Map<String, Any?>) {
+        mainHandler.post { voiceEvents?.success(event) }
+    }
+
+    private fun voiceEngine() = voice ?: VoiceEngine(
+        onWake = { emitVoice(mapOf("type" to "wake")) },
+        onAudio = { pcm -> emitVoice(mapOf("type" to "audio", "data" to pcm)) },
+        onError = { msg -> emitVoice(mapOf("type" to "error", "message" to msg)) },
+        onPeak = { p -> emitVoice(mapOf("type" to "peak", "value" to p.toDouble())) },
+    ).also { voice = it }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != MIC_REQUEST) return
+        val run = voicePending
+        voicePending = null
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) run?.invoke()
+        else emitVoice(mapOf("type" to "error", "message" to "RECORD_AUDIO denied"))
+    }
 
     private fun loadTick() {
         if (pool != null) return
@@ -53,6 +214,15 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        touchGuard = WakeTouchGuard({ SystemClock.uptimeMillis() }, power.isInteractive)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction("android.system.gestures.touchDown")
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(displayReceiver, filter, Context.RECEIVER_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(displayReceiver, filter)
+        receiverRegistered = true
         // A wall panel that goes to sleep is a wall. No plugin needed for one flag.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyHomeExtra(intent)
@@ -105,6 +275,69 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         loadTick() // ahead of the first touch, which would otherwise be silent
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        EventChannel(messenger, "nl.mennovanhout.nspanel/displayEvents").setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    displayEvents = events
+                    emitDisplay("snapshot")
+                }
+                override fun onCancel(arguments: Any?) { displayEvents = null }
+            })
+        MethodChannel(messenger, "nl.mennovanhout.nspanel/displayControl").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "idleTimeout" -> {
+                    nativeIdleTimeout = (call.arguments as? Number)?.toInt()?.coerceIn(10000, 86400000)
+                    updateAwakeHold()
+                    result.success(null)
+                }
+                "saver" -> {
+                    val wasSaver = saverVisible
+                    saverVisible = call.arguments == true
+                    if (wasSaver && !saverVisible && ::touchGuard.isInitialized && power.isInteractive) {
+                        touchGuard.protect()
+                    }
+                    if (saverVisible && ::touchGuard.isInitialized && touchGuard.cancel()) {
+                        cancelTouch()
+                        emitDisplay("snapshot")
+                    }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        EventChannel(messenger, "nl.mennovanhout.nspanel/voiceEvents").setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) { voiceEvents = events }
+                override fun onCancel(arguments: Any?) { voiceEvents = null }
+            })
+        MethodChannel(messenger, "nl.mennovanhout.nspanel/voice").setMethodCallHandler { call, result ->
+            when (call.method) {
+                // {model: path or null, cutoff, window}. Asks for the
+                // microphone once if it has to; the start follows the grant.
+                "start" -> {
+                    val model = call.argument<String>("model")
+                    val cutoff = (call.argument<Number>("cutoff") ?: 0.97).toFloat()
+                    val window = (call.argument<Number>("window") ?: 5).toInt()
+                    val go = { voiceEngine().start(model, cutoff, window) }
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        go()
+                        result.success(true)
+                    } else {
+                        // on a wall panel: tap Allow once, or
+                        //   adb shell pm grant nl.mennovanhout.nspanel android.permission.RECORD_AUDIO
+                        voicePending = go
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
+                        result.success(false)
+                    }
+                }
+                "stop" -> { voice?.stop(); result.success(null) }
+                "stream" -> { voice?.streaming = call.arguments == true; result.success(null) }
+                "wake" -> { voice?.wakeEnabled = call.arguments == true; result.success(null) }
+                "quiet" -> { voice?.quiet(); result.success(null) }
+                else -> result.notImplemented()
+            }
+        }
+
         val sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val proximity = sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)
         val light = sensors.getDefaultSensor(Sensor.TYPE_LIGHT)
@@ -181,6 +414,19 @@ class MainActivity : FlutterActivity() {
                 // system permissions: a bright wake lock flagged to cause the
                 // wake-up. Deprecated since API 17, still what the framework
                 // honours on 27, and this panel is 27.
+                // Back in front of whatever took the screen (the stock launcher's
+                // menu after a stray Home press). Android 8.1 lets a background
+                // app do this; the start-from-background rules came with 10.
+                "bringToFront" -> {
+                    try {
+                        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                        am.moveTaskToFront(taskId, 0)
+                    } catch (e: Exception) {
+                        startActivity(Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                    }
+                    result.success(true)
+                }
                 "wakeScreen" -> {
                     val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                     @Suppress("DEPRECATION")
@@ -221,6 +467,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        awakeHold.update(false, false, false)
+        lifecycleGeneration++
+        displayHandler.removeCallbacksAndMessages(null)
+        if (receiverRegistered) unregisterReceiver(displayReceiver)
+        displayEvents = null
+        lastTouch?.recycle()
+        lastTouch = null
         pool?.release()
         pool = null
         cpuLock?.let { if (it.isHeld) it.release() }
@@ -228,6 +481,13 @@ class MainActivity : FlutterActivity() {
         val sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         proximityListener?.let { sensors.unregisterListener(it) }
         lightListener?.let { sensors.unregisterListener(it) }
+        voice?.stop()
+        voice = null
+        voiceEvents = null
         super.onDestroy()
+    }
+
+    companion object {
+        private const val MIC_REQUEST = 4201
     }
 }

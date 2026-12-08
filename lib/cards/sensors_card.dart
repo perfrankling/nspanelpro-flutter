@@ -11,12 +11,15 @@ import '../util/color.dart';
 import '../util/fmt.dart';
 import '../util/icons.dart';
 import 'env.dart';
+import 'tap_action.dart';
 
 /// Two to four readings side by side. The density card. Each reading is its
 /// icon with the number and name beside it, no box around it; numbers are the
 /// control cards' 40px. Three or four with icons do not fit a Pro 86 across,
 /// and show_icons: false is the answer to that - an overlong number ends in
-/// an ellipsis inside its own reading rather than running into the next.
+/// an ellipsis inside its own reading rather than running into the next. A
+/// `tap_action` (the entry's own, else the card's) makes a reading a button
+/// too; without one a tap opens the reading's graph.
 class SensorsCard extends StatelessWidget {
   const SensorsCard({super.key, required this.config, required this.env});
   final CardConfig config;
@@ -57,8 +60,9 @@ class SensorsCard extends StatelessWidget {
   Widget _cell(BuildContext context, CardConfig item, bool showIcons) {
     if (item['clock'] == true) return _LocalTime(item: item, showIcons: showIcons);
     final id = item.str('entity') ?? '';
-    // a reading's last hours, full-screen: on a long-press, and on a tap - the
-    // app's stand-in for the more-info dialog a tap opens in the browser
+    // a reading's last hours, full-screen: on a long-press, and on a tap
+    // without a tap_action - the app's stand-in for the more-info dialog a
+    // tap opens in the browser
     void graph() => showGraphView(context, env: env, items: [
           GraphItem(
             entity: id,
@@ -68,9 +72,12 @@ class SensorsCard extends StatelessWidget {
             decimals: item['decimals'] as int?,
           ),
         ]);
+    final action = tapActionFor(item, config);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: config.boolOr('more_info', true) ? graph : null,
+      onTap: action != null
+          ? () => runTapAction(env, id, action)
+          : (config.boolOr('more_info', true) ? graph : null),
       onLongPress: config.str('long_press') == 'none' ? null : graph,
       child: _reading(item, id, showIcons),
     );

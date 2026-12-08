@@ -10,10 +10,14 @@ import 'cards/env.dart';
 import 'cards/registry.dart';
 import 'mqtt/bridge.dart';
 import 'mqtt/client.dart';
+import 'l10n/ha_language.dart';
+import 'l10n/strings.dart';
 import 'util/auto_brightness.dart';
 import 'util/device.dart';
-import 'util/display.dart';
+import 'util/display_session.dart';
+import 'util/text_scale.dart';
 import 'util/frames.dart';
+import 'util/return_to_front.dart';
 import 'config/dashboard.dart';
 import 'config/screensaver.dart';
 import 'config/settings.dart';
@@ -23,32 +27,91 @@ import 'ha/transport.dart';
 import 'ui/motion.dart';
 import 'ui/page_scope.dart';
 import 'ui/pager.dart';
-import 'ui/screensaver.dart';
+import 'ui/display_overlay.dart';
+import 'ui/saver_weather.dart';
 import 'ui/setup_screen.dart';
+import 'ui/sheet.dart';
 import 'ui/theme.dart';
+import 'ui/voice_overlay.dart';
 import 'ui/warmup.dart';
 import 'update/updater.dart';
 import 'util/proximity.dart';
+import 'voice/assistant.dart';
+import 'voice/catalog.dart';
+import 'voice/model.dart';
+import 'voice/voice_channel.dart';
 
 /// Reported to Home Assistant as the device's sw_version. Keep in step with
 /// pubspec.yaml.
-const appVersion = '0.11.0';
+const appVersion = '0.13.0';
 
-class NsPanelApp extends StatelessWidget {
+class NsPanelApp extends StatefulWidget {
   const NsPanelApp({super.key});
+  @override
+  State<NsPanelApp> createState() => _NsPanelAppState();
+}
+
+class _NsPanelAppState extends State<NsPanelApp> {
+  late final DisplaySession _display = DisplaySession();
+  @override
+  void dispose() {
+    _display.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'NSPanel',
     debugShowCheckedModeBanner: false,
     theme: Ns.theme(),
-    home: const Shell(),
+    home: Shell(display: _display),
+    // the language outermost: the overlay's screensaver clock reads it too
+    builder: (context, child) => L(
+      strings: _display.strings,
+      child: Stack(
+        children: [
+          // not painted while the voice overlay covers it: no use drawing a
+          // dashboard nobody can see, every frame of the orb's animation
+          ValueListenableBuilder<bool>(
+            valueListenable: _display.voiceCovering,
+            builder: (context, covered, child) =>
+                Offstage(offstage: covered, child: child),
+            child: DisplayOverlay(
+      controller: _display.controller,
+      weather: _display.saverWeather,
+      // Inside the overlay, so the screensaver keeps its own `clock_size`. The
+      // MediaQuery is always there: taking it out would rebuild the navigator.
+      child: ValueListenableBuilder<double>(
+        valueListenable: _display.textScale,
+        child: child,
+        builder: (context, scale, child) {
+          final media = MediaQuery.of(context);
+          return MediaQuery(
+            data: media.copyWith(
+              textScaler: scale == 1
+                  ? media.textScaler
+                  : PanelTextScaler(scale),
+            ),
+            child: child!,
+          );
+        },
+      ),
+      ),
+          ),
+          ValueListenableBuilder<Widget?>(
+            valueListenable: _display.voice,
+            builder: (context, overlay, _) => overlay ?? const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    ),
   );
 }
 
 /// Setup screen until there is a token; the dashboard after.
 class Shell extends StatefulWidget {
-  const Shell({super.key});
+  const Shell({super.key, required this.display});
+  final DisplaySession display;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -78,6 +141,9 @@ class _ShellState extends State<Shell> {
         .then(
           (r) => setState(() {
             _settings = r.$1;
+            if (r.$1 != null) {
+              widget.display.strings.value = Strings.of(r.$1!.lang);
+            }
             _showSetup = r.$2;
             _loaded = true;
             // the app's own files dir: where setup.json goes, and where the
@@ -115,7 +181,9 @@ class _ShellState extends State<Shell> {
         ),
         settings: _settings!,
         updater: _updater!,
+        display: widget.display,
         onReconfigure: (msg) => setState(() {
+          widget.display.configure(null, active: false);
           _showSetup = true;
           _setupMessage = msg;
         }),
@@ -135,8 +203,10 @@ class Dashboard extends StatefulWidget {
     required this.settings,
     required this.updater,
     required this.onReconfigure,
+    required this.display,
   });
   final Settings settings;
+  final DisplaySession display;
   final Updater updater;
   final ValueChanged<String?> onReconfigure;
 
@@ -158,23 +228,50 @@ class _DashboardState extends State<Dashboard> {
   late final PanelEnv _env;
   List<PanelPage> _pages = const [];
   PagerOptions _pager = const PagerOptions();
-  String? _error;
+  /// Worded at draw time, so a language change re-words it too.
+  String Function(Strings t)? _error;
   Future<void> Function()? _unsubLovelace;
   int _lovelaceGen = -1;
 
   // screensaver: the dashboard card wins, then setup.json, then none
   ScreensaverConfig? _saverFromDashboard;
-  bool _saving = false;
-  // the screensaver's sleep option: the display goes dark sleep_after
-  // seconds in, and comes back on whatever wakes the screensaver
-  final _display = DisplayPower();
-  Timer? _darkTimer;
-  bool _dark = false;
-  Timer? _idle;
-  StreamSubscription<double>? _prox;
+  bool get _saving => widget.display.controller.saving;
+
+  void _configureDisplay() {
+    widget.display.textScale.value = widget.settings.textSize / 100;
+    final s = _saver;
+    // The overlay sits above the navigator, where there is no connection to
+    // HA; the dashboard hands it the finished widget.
+    widget.display.saverWeather.value = s?.weather == null
+        ? null
+        : SaverWeather(
+            key: ValueKey('${s!.weather}|${s.weatherForecast}|${s.clockSize}'),
+            entity: s.weather!,
+            env: _env,
+            forecast: s.weatherForecast,
+            size: s.clockSize,
+          );
+    widget.display.configure(s, active: true);
+  }
+
+  late final _returner = ReturnToFront(bringToFront: () {
+    debugPrint('display: another app had the screen, coming back');
+    return Device.bringToFront();
+  })..seconds = widget.settings.returnAfter;
+
+  int _lastTouchSerial = 0;
+  void _displayChanged() {
+    final serial = widget.display.controller.touchSerial;
+    if (serial != _lastTouchSerial) {
+      _lastTouchSerial = serial;
+      _bridge?.touched();
+    }
+    _awake.value = !_saving && widget.display.controller.interactive;
+    _returner.foreground = widget.display.controller.foreground;
+    _bridge?.screensaver(_saving);
+  }
 
   ScreensaverConfig? get _saver {
-    if (_forcedSaver != null) return _forcedSaver;
     final base =
         _saverFromDashboard ??
         (widget.settings.screensaver == null
@@ -219,25 +316,34 @@ class _DashboardState extends State<Dashboard> {
       }
     }
 
-    _conn.onReady = _loadConfig;
+    _conn.onReady = () {
+      _loadConfig();
+      _followHaLanguage();
+      _startVoice();
+      _voice.report();
+    };
     _conn.status.addListener(_onStatus);
     _conn.start();
-    _armIdle();
-    // A process that starts with the display asleep - after a self-update
-    // at night, or a crash - would draw the dashboard into a dark screen and
-    // wait. Either pick the dark screensaver up where it was, or wake up.
-    Timer(const Duration(seconds: 2), () async {
-      if (!mounted || await Device.isInteractive()) return;
-      if (_saver?.sleep == true) {
-        debugPrint('display: asleep at start, resuming the screensaver');
-        _dark = true;
-        _sleep();
-      } else {
-        debugPrint('display: asleep at start, waking');
-        _display.on();
+    widget.display.controller.addListener(_displayChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        // after the frame: it notifies [L], an ancestor of this build
+        _applyLanguage();
+        _applyPopupTimeout();
+        _configureDisplay();
+        _displayChanged();
       }
     });
     _announcer = Announcer(settings: widget.settings, conn: _conn);
+    _voice = VoiceAssistant(
+      conn: _conn,
+      states: _states,
+      settings: widget.settings,
+      io: ChannelVoiceIo(),
+      play: (ref) => _announcer.play(ref, kind: SoundKind.assistant),
+      playAndWait: _announcer.playAndWait,
+      stopPlaying: _announcer.stop,
+    )..state.addListener(_voiceChanged);
     // host and user only - the password never goes anywhere near a log
     debugPrint(
       widget.settings.hasMqtt
@@ -251,9 +357,10 @@ class _DashboardState extends State<Dashboard> {
   // ---- the panel as a Home Assistant device, over MQTT ---------------------
 
   late final Announcer _announcer;
+  late final VoiceAssistant _voice;
   PanelBridge? _bridge;
   MqttClient? _mqtt;
-  final _pageJump = ValueNotifier<int>(0);
+  final _pageJump = PageJump();
   StreamSubscription<double>? _proxAlways, _lightSub;
   Timer? _diag;
   Timer? _updateCheck;
@@ -294,14 +401,17 @@ class _DashboardState extends State<Dashboard> {
       onVolume: (v) async {
         if (await Device.setVolume(v)) _bridge?.volume(v);
       },
-      onScreensaver: (on) => on ? _sleep(force: true) : _wake(),
-      onPage: (i) => _pageJump.value = i,
+      onScreensaver: (on) =>
+          on ? widget.display.controller.sleep(force: true) : _wake(),
+      onPage: _pageJump.go,
       onSay: _announcer.say,
       onPlay: _announcer.play,
       onStop: _announcer.stop,
       onWake: _wake,
       onInstall: () => widget.updater.install(),
       onSetting: _onSetting,
+      onVoiceStart: _voice.start,
+      wakeWords: () => wakeWordOptions(widget.settings),
     );
     _bridge = b;
     // the update entity follows the updater; the first check is half a
@@ -332,6 +442,7 @@ class _DashboardState extends State<Dashboard> {
       _followLight(lux);
     }, onError: (_) {});
     b.screensaver(_saving);
+    b.voice(_voice.state.value.name);
     b.page(0);
     _publishSettings();
     _publishDiagnostics();
@@ -354,7 +465,11 @@ class _DashboardState extends State<Dashboard> {
 
   /// `index` is the page's place in the pager, or -1 for the warm-up's
   /// hidden copy, which must never count as on screen.
-  Widget _page(PanelPage p, {required bool animate, required int index}) => PageScope(
+  Widget _page(
+    PanelPage p, {
+    required bool animate,
+    required int index,
+  }) => PageScope(
     index: index,
     shown: _shownPage,
     awake: _awake,
@@ -416,6 +531,106 @@ class _DashboardState extends State<Dashboard> {
     b.setting('brightness_max', st.brightnessMax.toString());
     b.setting('brightness_daylight', st.brightnessDaylight.round().toString());
     b.setting('update_interval', st.updateMinutes.toString());
+    b.setting('text_size', st.textSize.toString());
+    b.setting('language', PanelBridge.languageOption(st.language));
+    b.setting('return_after', st.returnAfter.toString());
+    b.setting('popup_timeout', st.popupTimeout.toString());
+    b.setting('voice_enabled', st.voiceEnabled ? 'ON' : 'OFF');
+    b.setting('wake_word', wakeWordLabel(st));
+    b.setting('notification_volume', st.notificationVolume.toString());
+    b.setting('speech_volume', st.speechVolume.toString());
+    b.setting('assistant_volume', st.assistantVolume.toString());
+  }
+
+  // ---- voice -----------------------------------------------------------------
+
+  bool _voiceStarting = false;
+
+  /// The microphone and the wake word, once HA is there (the model comes
+  /// from HA's /local). Nothing happens without a voice block in setup.json
+  /// or the switch on the device page.
+  Future<void> _startVoice() async {
+    final st = widget.settings;
+    if (!st.voiceEnabled || _voice.enabled || _voiceStarting) return;
+    _voiceStarting = true;
+    try {
+      WakeWordModel? model;
+      if (st.voiceWakeWord.isNotEmpty) {
+        final dir = await getApplicationSupportDirectory();
+        model = await loadWakeWord(
+          st.resolve(st.voiceWakeWord),
+          dir: Directory(
+            '${dir.path}/wakewords/${wakeWordCacheName(st.voiceWakeWord)}',
+          ),
+          cutoff: st.voiceCutoff,
+        );
+        if (model == null) {
+          debugPrint('voice: no wake word model, only the button works');
+        }
+      }
+      if (!mounted || !st.voiceEnabled) return;
+      await _voice.enable(model: model);
+      widget.display.voice.value = VoiceOverlay(
+        state: _voice.state,
+        heard: _voice.heard,
+        reply: _voice.reply,
+        failed: _voice.failed,
+        onClose: _voice.cancel,
+        covering: widget.display.voiceCovering,
+        name: st.voiceName,
+      );
+    } catch (e) {
+      debugPrint('voice: could not start: $e');
+    } finally {
+      _voiceStarting = false;
+    }
+  }
+
+  /// Another wake word: the mic restarts with the new model.
+  Future<void> _restartVoice() async {
+    widget.display.voice.value = null;
+    await _voice.disable();
+    await _startVoice();
+  }
+
+  void _voiceChanged() {
+    final v = _voice.state.value;
+    _bridge?.voice(v.name);
+    // a question asked of a sleeping panel lights it up
+    if (v == VoiceState.listening && _saving) _wake();
+  }
+
+  // ---- language --------------------------------------------------------------
+
+  Future<void> Function()? _unsubLanguage;
+  int _languageGen = -1;
+
+  /// A long-press page untouched this long closes itself; 0 never does.
+  void _applyPopupTimeout() {
+    final s = widget.settings.popupTimeout;
+    Sheets.autoClose = s > 0 ? Duration(seconds: s) : null;
+  }
+
+  /// The panel setting, else HA's, else English - drawn at once.
+  void _applyLanguage() {
+    widget.display.strings.value = Strings.of(widget.settings.lang);
+  }
+
+  /// HA's language, asked on every connect (subscriptions die with the
+  /// socket) and followed live, so changing it in HA changes the panel. Kept
+  /// in the settings, so the next start draws in it before HA answers.
+  Future<void> _followHaLanguage() async {
+    if (_languageGen == _conn.generation) return;
+    _languageGen = _conn.generation;
+    final unsub = await followHaLanguage(_conn, (code) {
+      if (code == widget.settings.haLanguage) return;
+      widget.settings.haLanguage = code;
+      widget.settings.save();
+      debugPrint('language: Home Assistant speaks $code');
+      if (mounted) _applyLanguage();
+    });
+    await _unsubLanguage?.call();
+    _unsubLanguage = unsub;
   }
 
   Future<void> _onSetting(String object, String value) async {
@@ -433,6 +648,38 @@ class _DashboardState extends State<Dashboard> {
         st.overrides = {...?st.overrides, 'sleep_after': n.round()};
       case 'proximity_delta' when n != null:
         st.overrides = {...?st.overrides, 'proximity_delta': n.toDouble()};
+      case 'text_size' when n != null:
+        st.textSize = n.round();
+      case 'popup_timeout' when n != null:
+        st.popupTimeout = n.round();
+        _applyPopupTimeout();
+      case 'return_after' when n != null:
+        st.returnAfter = n.round();
+        _returner.seconds = st.returnAfter;
+      case 'voice_enabled':
+        st.voice = {...?st.voice, 'enabled': on};
+        if (on) {
+          unawaited(_startVoice());
+        } else {
+          widget.display.voice.value = null;
+          unawaited(_voice.disable());
+        }
+      case 'notification_volume' when n != null:
+        st.volumes = {...?st.volumes, 'notifications': n.round()};
+      case 'speech_volume' when n != null:
+        st.volumes = {...?st.volumes, 'speech': n.round()};
+      case 'assistant_volume' when n != null:
+        st.volumes = {...?st.volumes, 'assistant': n.round()};
+      case 'wake_word':
+        final voice = voiceWithWakeWord(st, value);
+        if (voice == null) return;
+        st.voice = voice;
+        if (st.voiceEnabled) unawaited(_restartVoice());
+      case 'language':
+        final code = PanelBridge.languageCode(value);
+        if (code == null) return;
+        st.language = code;
+        _applyLanguage();
       case 'auto_brightness':
         st.brightness = {...?st.brightness, 'auto': on};
         _follower.reset();
@@ -458,25 +705,12 @@ class _DashboardState extends State<Dashboard> {
     await st.save();
     debugPrint('settings: $object = $value');
     _publishSettings();
-    // a new idle timeout counts from now; a sleep change applies to the
-    // screensaver that is running
-    if (!_saving) {
-      _armIdle();
-    } else if (_saver?.sleep == true && !_dark && _darkTimer == null) {
-      _darkTimer = Timer(Duration(seconds: _saver!.sleepAfterSeconds), _goDark);
-    } else if (_saver?.sleep == false) {
-      _darkTimer?.cancel();
-      _darkTimer = null;
-      if (_dark) {
-        _dark = false;
-        _display.on();
-      }
-    }
+    _configureDisplay();
   }
 
   void _followLight(double lux) {
     final st = widget.settings;
-    if (!st.autoBrightness || _dark) return;
+    if (!st.autoBrightness || !widget.display.controller.interactive) return;
     final level = _follower.feed(
       lux,
       min: st.brightnessMin,
@@ -520,20 +754,28 @@ class _DashboardState extends State<Dashboard> {
     _proxAlways?.cancel();
     _lightSub?.cancel();
     _mqtt?.dispose();
+    _voice.state.removeListener(_voiceChanged);
+    // after the frame: the app root listens, and the tree is locked now
+    final display = widget.display;
+    scheduleMicrotask(() {
+      display.voice.value = null;
+      display.voiceCovering.value = false;
+    });
+    _voice.dispose();
     _announcer.dispose();
     _pageJump.dispose();
-    _idle?.cancel();
-    _prox?.cancel();
-    _darkTimer?.cancel();
+    _returner.dispose();
+    widget.display.controller.removeListener(_displayChanged);
     _conn.status.removeListener(_onStatus);
     _unsubLovelace?.call();
+    _unsubLanguage?.call();
     _conn.dispose();
     super.dispose();
   }
 
   void _onStatus() {
     if (_conn.status.value == HaStatus.authFailed) {
-      widget.onReconfigure('That token was rejected. Paste a new one.');
+      widget.onReconfigure(widget.display.strings.value.tokenRejected);
     }
   }
 
@@ -551,10 +793,9 @@ class _DashboardState extends State<Dashboard> {
         // a fresh panel has no cached config, so this is the first moment
         // there is a screensaver to arm; a touch would arm it too, but a
         // panel nobody touches should still go to sleep
-        if (!_saving) _armIdle();
+        _configureDisplay();
         _error = pages.isEmpty
-            ? 'The dashboard "${path.isEmpty ? 'default' : path}" has no cards this app can '
-                  'draw. It needs custom:nspanel-* cards.'
+            ? (t) => t.noCards(path.isEmpty ? t.defaultDashboardShort : path)
             : null;
       });
       await widget.settings.cacheConfig(jsonEncode(cfg));
@@ -578,8 +819,8 @@ class _DashboardState extends State<Dashboard> {
   /// "Not found" from lovelace/config means one of two different things, and
   /// the person standing at the panel cannot tell which. Ask HA which
   /// dashboards exist and say so.
-  Future<String> _explain(String path, Object e) async {
-    final name = path.isEmpty ? 'the default dashboard' : '"$path"';
+  Future<String Function(Strings)> _explain(String path, Object e) async {
+    String name(Strings t) => path.isEmpty ? t.theDefaultDashboard : '"$path"';
     List<Map<String, dynamic>> list = const [];
     try {
       final r = await _conn.send({'type': 'lovelace/dashboards/list'});
@@ -588,21 +829,21 @@ class _DashboardState extends State<Dashboard> {
           .map((m) => m.cast<String, dynamic>())
           .toList();
     } catch (_) {
-      return 'Could not load $name: $e';
+      return (Strings t) => t.couldNotLoad(name(t), e);
     }
     final paths = list
         .map((d) => d['url_path']?.toString())
         .whereType<String>()
         .toList();
     if (path.isNotEmpty && paths.contains(path)) {
-      return 'Dashboard "$path" exists but has no saved config yet - it is still the '
-          'auto-generated one. In Home Assistant open it, then ⋮ → Edit dashboard → '
-          'Take control, add the nspanel cards and save. This panel reloads on its own.';
+      return (Strings t) => t.notTakenOver(path);
     }
-    final known = ['(empty) for the default dashboard', ...paths];
-    return 'Could not load $name: $e\n\nDashboards on this Home Assistant:\n'
-        '${known.map((p) => '  • $p').join('\n')}\n\n'
-        'Triple-tap the top-left corner to change it.';
+    return (Strings t) {
+      final known = [t.emptyForDefault, ...paths];
+      return '${t.couldNotLoad(name(t), e)}\n\n${t.dashboardsHere}\n'
+          '${known.map((p) => '  • $p').join('\n')}\n\n'
+          '${t.howToChange}';
+    };
   }
 
   /// Two fingers held still for a moment opens the setup screen.
@@ -638,18 +879,7 @@ class _DashboardState extends State<Dashboard> {
 
   // ---- idle / screensaver -------------------------------------------------
 
-  void _armIdle() {
-    _idle?.cancel();
-    final s = _saver;
-    if (s == null) return;
-    _idle = Timer(Duration(seconds: s.afterSeconds.clamp(10, 86400)), _sleep);
-  }
-
-  void _touched() {
-    _bridge?.touched();
-    if (_saving) return; // the overlay handles its own wake
-    _armIdle();
-  }
+  void _wake() => widget.display.controller.wake();
 
   /// Every touch-down clicks and, when the panel has a motor, buzzes -
   /// fired here, at the touch, not when a card decides what it meant, so
@@ -671,125 +901,20 @@ class _DashboardState extends State<Dashboard> {
 
   bool _hasVibrator = false;
 
-  // _saving is the target state; _saverMounted keeps the overlay in the tree
-  // while it fades out, so the dashboard is touchable the moment it starts.
-  bool _saverMounted = false;
-
-  /// `force` is Home Assistant switching the screensaver on: it works even
-  /// with none configured, as a clock on black.
-  ScreensaverConfig? _forcedSaver;
-
-  void _sleep({bool force = false}) {
-    if (!mounted) return;
-    if (_saver == null) {
-      if (!force) return;
-      _forcedSaver = const ScreensaverConfig();
-    }
-    setState(() {
-      _saving = true;
-      _awake.value = false;
-      _saverMounted = true;
-    });
-    debugPrint('screensaver: on (${force ? 'switched on from HA' : 'idle'})');
-    _bridge?.screensaver(true);
-    _watchProximity();
-    final s = _saver;
-    if (s != null && s.sleep) {
-      _darkTimer?.cancel();
-      _darkTimer = Timer(Duration(seconds: s.sleepAfterSeconds), _goDark);
-    }
-  }
-
-  Future<void> _goDark() async {
-    if (!_saving) return;
-    if (_dark) {
-      // already dark (resumed at start): keep the SoC awake for the sensor
-      await Device.holdCpu(true);
-      return;
-    }
-    final ok = await _display.off();
-    if (!_saving) {
-      // woken while the key was in flight: undo it
-      if (ok) await _display.on();
-      return;
-    }
-    _dark = ok;
-    debugPrint(ok ? 'display: off' : 'display: stays on (see above)');
-    // The backlight is part of what the sensor reads: the resting level
-    // shifts when it goes off (351 dark against 405 lit on one wall here),
-    // and a baseline learned while it was still on reads that shift as an
-    // approach and wakes the panel straight back up. So learn it again now.
-    if (ok) {
-      _prox?.cancel();
-      _watchProximity();
-    }
-  }
-
-  void _wake([String why = 'touch or HA']) {
-    _prox?.cancel();
-    _prox = null;
-    _darkTimer?.cancel();
-    _darkTimer = null;
-    if (_dark) {
-      _dark = false;
-      debugPrint('display: on');
-      _display.on();
-    } else {
-      // a process that started while the display was asleep (an update, a
-      // crash) has never been dark itself, but the screen still needs to come on
-      Device.isInteractive().then((on) {
-        if (!on) _display.on();
-      });
-    }
-    if (_saving) debugPrint('screensaver: off ($why)');
-    if (mounted && _saving) setState(() => _saving = false);
-    _awake.value = true;
-    _forcedSaver = null;
-    _bridge?.screensaver(false);
-    _armIdle();
-  }
-
-  /// Wake on approach; the reading of the sensor is [ApproachDetector]'s.
-  void _watchProximity() {
-    final s = _saver;
-    if (s == null || !s.wakeOnProximity) return;
-    final detector = ApproachDetector(
-      delta: s.proximityDelta,
-      below: s.proximityBelow,
-      above: s.proximityAbove,
-    );
-    var logged = false;
-    _prox = Proximity.stream.listen(
-      (v) {
-        if (detector.feed(v)) {
-          _wake('approach: reading $v, resting ${detector.resting}');
-        }
-        if (!logged && detector.resting != null) {
-          logged = true;
-          debugPrint('proximity: resting at ${detector.resting}');
-        }
-      },
-      onError: (_) {
-        // no sensor on this device; touch still wakes it
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    final t = L.of(context);
+    final error = _error?.call(t);
     return Scaffold(
       body: Listener(
         onPointerDown: (e) {
-          _touched();
           _feedback();
           _pointerDown(e);
         },
         onPointerMove: (e) {
-          _touched();
           _pointerMove(e);
         },
         onPointerUp: (e) {
-          _touched();
           _pointerUp(e.pointer);
         },
         onPointerCancel: (e) => _pointerUp(e.pointer),
@@ -816,10 +941,10 @@ class _DashboardState extends State<Dashboard> {
                 child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Text(
-                    _error ?? 'Connecting…',
+                    error ?? t.connecting,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: _error == null ? Ns.muted : Ns.danger,
+                      color: error == null ? Ns.muted : Ns.danger,
                       fontSize: 15,
                       height: 1.4,
                     ),
@@ -829,9 +954,11 @@ class _DashboardState extends State<Dashboard> {
             if (_warm)
               Warmup(
                 onDone: () => setState(() => _warm = false),
-                children: [for (final p in _pages) _page(p, animate: false, index: -1)],
+                children: [
+                  for (final p in _pages) _page(p, animate: false, index: -1),
+                ],
               ),
-            if (_error != null && _pages.isNotEmpty)
+            if (error != null && _pages.isNotEmpty)
               Positioned(
                 left: 12,
                 right: 12,
@@ -843,19 +970,9 @@ class _DashboardState extends State<Dashboard> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    _error!,
+                    error,
                     style: const TextStyle(color: Ns.danger, fontSize: 12),
                   ),
-                ),
-              ),
-            if (_saverMounted && _saver != null)
-              Positioned.fill(
-                child: Reveal(
-                  visible: _saving,
-                  onHidden: () {
-                    if (mounted) setState(() => _saverMounted = false);
-                  },
-                  child: Screensaver(config: _saver!, onWake: _wake),
                 ),
               ),
             Positioned(

@@ -17,11 +17,15 @@ class ScreensaverConfig {
     this.clockPosition = 'wander',
     this.clockSize = 64,
     this.clockDate = true,
+    this.hour24 = true,
     this.moveSeconds = 60,
     this.frost = true,
+    this.weather,
+    this.weatherForecast = true,
     this.sleep = false,
     this.sleepAfterSeconds = 0,
     this.wakeOnProximity = true,
+    this.keepAwakeOnProximity = false,
     this.proximityDelta = 12,
     this.proximityBelow,
     this.proximityAbove,
@@ -44,6 +48,9 @@ class ScreensaverConfig {
   /// it scale with it.
   final double clockSize;
   final bool clockDate;
+
+  /// `hour_24: false` draws 3:05 with a small pm, as the clock card does.
+  final bool hour24;
   final int moveSeconds;
 
   static const clockSpots = {
@@ -61,6 +68,12 @@ class ScreensaverConfig {
   bool get clockWanders => !clockSpots.containsKey(clockPosition);
   final bool frost;
 
+  /// A weather entity to show with the clock: the condition and the
+  /// temperature, and with [weatherForecast] today's high, low and chance of
+  /// rain. Null: no weather.
+  final String? weather;
+  final bool weatherForecast;
+
   /// Turn the LCD backlight fully off [sleepAfterSeconds] into the
   /// screensaver (0: as soon as it starts). Proximity and Home Assistant
   /// still wake it; the photo is only shown until then.
@@ -73,6 +86,7 @@ class ScreensaverConfig {
   /// [proximityBelow] / [proximityAbove] are absolute overrides for people who
   /// have watched the readout and know.
   final bool wakeOnProximity;
+  final bool keepAwakeOnProximity;
   final double proximityDelta;
   final double? proximityBelow;
   final double? proximityAbove;
@@ -92,8 +106,15 @@ class ScreensaverConfig {
         .clamp(24, 160)
         .toDouble(),
     clockDate: m['clock_date'] is bool ? m['clock_date'] as bool : true,
+    hour24: m['hour_24'] is bool ? m['hour_24'] as bool : true,
     moveSeconds: (m['move_every'] as num?)?.toInt() ?? 60,
     frost: m['frost'] is bool ? m['frost'] as bool : true,
+    weather: (m['weather']?.toString().startsWith('weather.') ?? false)
+        ? m['weather'].toString()
+        : null,
+    weatherForecast: m['weather_forecast'] is bool
+        ? m['weather_forecast'] as bool
+        : true,
     sleep: m['sleep'] is bool ? m['sleep'] as bool : false,
     sleepAfterSeconds: ((m['sleep_after'] as num?)?.toInt() ?? 0).clamp(
       0,
@@ -102,6 +123,7 @@ class ScreensaverConfig {
     wakeOnProximity: m['wake_on_proximity'] is bool
         ? m['wake_on_proximity'] as bool
         : true,
+    keepAwakeOnProximity: m['keep_awake_on_proximity'] == true,
     proximityDelta: (m['proximity_delta'] as num?)?.toDouble() ?? 12,
     proximityBelow: (m['proximity_below'] as num?)?.toDouble(),
     proximityAbove: (m['proximity_above'] as num?)?.toDouble(),
@@ -122,13 +144,17 @@ class ScreensaverConfig {
       clockPosition: clockPosition,
       clockSize: clockSize,
       clockDate: clockDate,
+      hour24: hour24,
       moveSeconds: moveSeconds,
       frost: frost,
+      weather: weather,
+      weatherForecast: weatherForecast,
       sleep: o['sleep'] is bool ? o['sleep'] as bool : sleep,
       sleepAfterSeconds:
           (o['sleep_after'] as num?)?.toInt().clamp(0, 86400) ??
           sleepAfterSeconds,
       wakeOnProximity: wakeOnProximity,
+      keepAwakeOnProximity: keepAwakeOnProximity,
       proximityDelta:
           (o['proximity_delta'] as num?)?.toDouble().clamp(1, 1000) ??
           proximityDelta,

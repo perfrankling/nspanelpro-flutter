@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/strings.dart';
+import 'sheet.dart';
 import 'theme.dart';
 
 /// The code sheet for the alarm card: masked dots, a 3×4 keypad (or a text
@@ -13,14 +15,14 @@ Future<void> showKeypadSheet(
   required String title,
   required Color accent,
   bool text = false,
-  String hint = 'Enter the code',
+  String? hint,
   required Future<bool> Function(String code) onSubmit,
 }) {
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'close',
-    barrierColor: Ns.ground.withValues(alpha: .72),
+    barrierColor: Ns.ground.withValues(alpha: .92),
     transitionDuration: const Duration(milliseconds: 180),
     transitionBuilder: (_, a, _, child) {
       final curved = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
@@ -32,7 +34,8 @@ Future<void> showKeypadSheet(
         ),
       );
     },
-    pageBuilder: (ctx, _, _) => _Keypad(title: title, accent: accent, text: text, hint: hint, onSubmit: onSubmit),
+    pageBuilder: (ctx, _, _) =>
+        AutoClose(child: _Keypad(title: title, accent: accent, text: text, hint: hint, onSubmit: onSubmit)),
   );
 }
 
@@ -41,11 +44,12 @@ class _Keypad extends StatefulWidget {
     required this.title,
     required this.accent,
     required this.text,
-    required this.hint,
+    this.hint,
     required this.onSubmit,
   });
 
-  final String title, hint;
+  final String title;
+  final String? hint;
   final Color accent;
   final bool text;
   final Future<bool> Function(String code) onSubmit;
@@ -123,13 +127,13 @@ class _KeypadState extends State<_Keypad> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Ns.text, fontSize: 22, fontWeight: FontWeight.w700)),
-                        Text(_wrong ? 'Wrong code' : widget.hint,
+                        Text(_wrong ? L.of(context).wrongCode : widget.hint ?? L.of(context).enterCode,
                             style: TextStyle(
                                 color: _wrong ? Ns.danger : Ns.muted, fontSize: 15, fontWeight: FontWeight.w500)),
                       ],
                     ),
                   ),
-                  _Key(label: '✕', size: 56, onTap: () => Navigator.of(context).pop()),
+                  const RoundClose(),
                 ],
               ),
               const SizedBox(height: 12),
@@ -224,19 +228,16 @@ class _KeypadState extends State<_Keypad> {
 }
 
 class _Key extends StatelessWidget {
-  const _Key({required this.label, required this.onTap, this.muted = false, this.size});
+  const _Key({required this.label, required this.onTap, this.muted = false});
   final String label;
   final VoidCallback onTap;
   final bool muted;
-  final double? size;
 
   @override
   Widget build(BuildContext context) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
-          width: size,
-          height: size,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: muted ? .06 : .10),
@@ -245,7 +246,7 @@ class _Key extends StatelessWidget {
           child: Text(label,
               style: TextStyle(
                   color: muted ? Ns.muted : Ns.text,
-                  fontSize: size != null ? 24 : 26,
+                  fontSize: 26,
                   fontWeight: FontWeight.w600,
                   fontFeatures: Ns.tabular)),
         ),

@@ -76,6 +76,7 @@ class FillCard extends StatefulWidget {
     this.onLongPress,
     this.onDragValue,
     this.onDragEnd,
+    this.onDragCancel,
   });
 
   final double height;
@@ -128,6 +129,7 @@ class FillCard extends StatefulWidget {
   final VoidCallback? onLongPress;
   final ValueChanged<double>? onDragValue;
   final ValueChanged<double>? onDragEnd;
+  final VoidCallback? onDragCancel;
 
   @override
   State<FillCard> createState() => _FillCardState();
@@ -135,6 +137,7 @@ class FillCard extends StatefulWidget {
 
 class _FillCardState extends State<FillCard> {
   bool _dragging = false;
+  bool _cancelled = false;
   double _start = 0;
   double _d = 0;
   double _last = 0;
@@ -170,7 +173,11 @@ class _FillCardState extends State<FillCard> {
 
   void _onDragEnd(DragEndDetails d) {
     _dragging = false;
-    if (_moved) {
+    // Flutter ends an accepted drag even for PointerCancelEvent. Only a
+    // released pointer may commit a value to the user's device.
+    if (_cancelled) {
+      widget.onDragCancel?.call();
+    } else if (_moved) {
       HapticFeedback.lightImpact();
       widget.onDragEnd?.call(_last);
     }
@@ -178,7 +185,11 @@ class _FillCardState extends State<FillCard> {
   }
 
   void _onDragCancel() {
+    // Losing the gesture arena to a tap or hold is not an aborted drag.
+    // Only discard a local drag value after a drag actually started.
+    if (!_dragging) return;
     _dragging = false;
+    widget.onDragCancel?.call();
     setState(() {});
   }
 
@@ -189,7 +200,10 @@ class _FillCardState extends State<FillCard> {
     final vDrag = canDrag && !widget.horizontal;
     final hDrag = canDrag && widget.horizontal;
 
-    return GestureDetector(
+    return Listener(
+      onPointerDown: (_) { _cancelled = false; },
+      onPointerCancel: (_) { _cancelled = true; },
+      child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: _interactive && widget.onTap != null
           ? () {
@@ -286,6 +300,7 @@ class _FillCardState extends State<FillCard> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -620,7 +635,7 @@ class _Chip extends StatelessWidget {
   Widget build(BuildContext context) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: spec.disabled
-            ? null
+            ? () {} // Claim the tap so it cannot toggle the card underneath.
             : () {
                 HapticFeedback.lightImpact();
                 spec.onTap();

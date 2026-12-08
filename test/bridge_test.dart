@@ -73,6 +73,7 @@ void main() {
       onStop: () => commands.add('stop'),
       onWake: () => commands.add('wake'),
       onSetting: (o, v) => commands.add('setting $o $v'),
+      onVoiceStart: () => commands.add('voice start'),
     );
   });
 
@@ -126,6 +127,23 @@ void main() {
       configs['button/abc123/settings_reset']!['command_topic'],
       'nspanel/abc123/settings_reset/set',
     );
+  });
+
+  test('the language is a select: follow HA or one of three, named in their own language', () async {
+    final c = bridge.discoveryConfigs()['select/abc123/language']!;
+    expect(c['options'], ['Home Assistant', 'English', 'Nederlands', 'Deutsch']);
+    expect(c['entity_category'], 'config');
+    for (final code in ['', 'en', 'nl', 'de']) {
+      expect(PanelBridge.languageCode(PanelBridge.languageOption(code)), code);
+    }
+    expect(PanelBridge.languageOption('fr'), 'Home Assistant');
+    expect(PanelBridge.languageCode('Français'), isNull);
+
+    bridge.start();
+    await pumpEventQueue();
+    broker.deliver('nspanel/abc123/language/set', 'Nederlands');
+    await pumpEventQueue();
+    expect(commands, ['setting language Nederlands']);
   });
 
   test('settings from HA arrive as object and payload, and the reset button as a press', () async {
@@ -195,6 +213,9 @@ void main() {
     broker.deliver('nspanel/abc123/say/set', '{"url": "https://x/bell.mp3"}');
     broker.deliver('nspanel/abc123/say/set', '{"message": "Hello"}');
     broker.deliver('nspanel/abc123/stop/set', 'PRESS');
+    broker.deliver('nspanel/abc123/voice_start/set', 'PRESS');
+    broker.deliver('nspanel/abc123/voice_enabled/set', 'OFF');
+    broker.deliver('nspanel/abc123/speech_volume/set', '55');
     await pumpEventQueue();
     expect(commands, [
       'brightness 128',
@@ -207,7 +228,46 @@ void main() {
       'play https://x/bell.mp3',
       'say Hello',
       'stop',
+      'voice start',
+      'setting voice_enabled OFF',
+      'setting speech_volume 55',
     ]);
+  });
+
+  test('voice: a status sensor, a start button and an on/off switch', () async {
+    final configs = bridge.discoveryConfigs();
+    final sensor = configs['sensor/abc123/voice']!;
+    expect(sensor['state_topic'], 'nspanel/abc123/voice');
+    expect(sensor['device_class'], 'enum');
+    expect(sensor['options'], [
+      'off',
+      'idle',
+      'listening',
+      'thinking',
+      'responding',
+    ]);
+    expect(
+      configs['button/abc123/voice_start']!['command_topic'],
+      'nspanel/abc123/voice_start/set',
+    );
+    for (final o in [
+      'notification_volume',
+      'speech_volume',
+      'assistant_volume',
+    ]) {
+      final n = configs['number/abc123/$o']!;
+      expect(n['unit_of_measurement'], '%', reason: o);
+      expect(n['max'], 100, reason: o);
+    }
+    final sw = configs['switch/abc123/voice_enabled']!;
+    expect(sw['state_topic'], isNot(sensor['state_topic']));
+    expect(sw['entity_category'], 'config');
+
+    bridge.start();
+    await pumpEventQueue();
+    bridge.voice('listening');
+    await pumpEventQueue();
+    expect(broker.published['nspanel/abc123/voice'], 'listening');
   });
 
   test(

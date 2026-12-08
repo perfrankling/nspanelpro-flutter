@@ -175,6 +175,34 @@ void main() {
     unawaited(conn.dispose());
   });
 
+  testWidgets('the graph view: the round 80 px X, and it closes itself after 30 s untouched', (tester) async {
+    final (fake, env, conn) = await _house({
+      'sensor.out': st('sensor.out', '9.5', {'friendly_name': 'Out', 'unit_of_measurement': '°C'}),
+    });
+    fake.statistics['sensor.out'] = _stats(9.5);
+    await tester.binding.setSurfaceSize(const Size(480, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: buildCard({'type': 'custom:nspanel-sensor-card', 'entity': 'sensor.out', 'height': 140}, env)),
+    ));
+    await tester.pump();
+    await tester.longPress(find.text('Out'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('7 d'), findsOneWidget);
+    expect(tester.getSize(find.byKey(const ValueKey('round-close'))), const Size(80, 80));
+
+    await tester.pump(const Duration(seconds: 20));
+    await tester.tap(find.text('7 d'));
+    await tester.pump(const Duration(seconds: 20));
+    expect(find.text('7 d'), findsOneWidget, reason: 'a touch starts the 30 s again');
+    await tester.pump(const Duration(seconds: 11));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('7 d'), findsNothing);
+    unawaited(conn.dispose());
+  });
+
   testWidgets('long_press: none and more_info: false leave the sensor card alone', (tester) async {
     final (fake, env, conn) = await _house({
       'sensor.out': st('sensor.out', '9.5', {'friendly_name': 'Out'}),

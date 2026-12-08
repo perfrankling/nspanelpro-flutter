@@ -10,6 +10,7 @@ import '../util/color.dart';
 import '../util/icons.dart';
 import 'actions.dart';
 import 'echo.dart';
+import '../l10n/strings.dart';
 import 'env.dart';
 
 // media_player supported_features
@@ -27,9 +28,10 @@ const _mutedGrey = Color(0xFF8E939B);
 /// What the media card and its sheet both need, without a widget: the button
 /// card's `long_press: sheet` opens the same sheet with no card behind it.
 class MediaLogic {
-  MediaLogic(this.env, this.c);
+  MediaLogic(this.env, this.c, this.tr);
   final PanelEnv env;
   final CardConfig c;
+  final Strings tr;
 
   String get entity => c.str('entity') ?? '';
   int get echoMs => c.intOr('echo_ms', 1500);
@@ -97,16 +99,16 @@ class MediaLogic {
 
   ({String top, String sub}) lines(HaState? s) {
     final device = c.titleOr(friendlyName(s, entity));
-    if (s == null || s.isBroken) return (top: device, sub: 'Unavailable');
-    if (idle(s)) return (top: device, sub: s.state == 'off' ? 'Off' : 'Nothing playing');
+    if (s == null || s.isBroken) return (top: device, sub: tr.unavailable);
+    if (idle(s)) return (top: device, sub: s.state == 'off' ? tr.off : tr.mediaNothing);
     final title = s.attr<String>('media_title');
     final top = title ?? device;
     final sub = s.attr<String>('media_artist') ??
         s.attr<String>('media_series_title') ??
         s.attr<String>('media_channel') ??
         s.attr<String>('media_album_name') ??
-        (title != null ? device : (s.state == 'paused' ? 'Paused' : 'Playing'));
-    return (top: top, sub: s.state == 'paused' ? 'Paused · $sub' : sub);
+        (title != null ? device : (s.state == 'paused' ? tr.mediaPaused : tr.mediaPlaying));
+    return (top: top, sub: s.state == 'paused' ? '${tr.mediaPaused} · $sub' : sub);
   }
 
   /// The sheet, as of now: the next track, play turning to pause, a volume
@@ -130,7 +132,7 @@ class MediaLogic {
       // mute above the +, lit while muted - and a tap on the track still mutes
       stepTop: (s?.supports(_volumeMute) ?? false)
           ? SheetAction(
-              label: muted(s) ? 'Unmute' : 'Mute',
+              label: muted(s) ? tr.mediaUnmute : tr.mediaMute,
               icon: muted(s) ? MdiIcons.volumeOff : MdiIcons.volumeHigh,
               primary: muted(s),
               run: () => call('volume_mute', {'is_volume_muted': !muted(state)}),
@@ -141,20 +143,19 @@ class MediaLogic {
           : null,
       actions: [
         if (s?.supports(_prev) ?? false)
-          SheetAction(label: 'Previous', icon: MdiIcons.skipPrevious, run: () => call('media_previous_track')),
+          SheetAction(label: tr.mediaPrevious, icon: MdiIcons.skipPrevious, run: () => call('media_previous_track')),
         SheetAction(
-          label: playing(s) ? 'Pause' : 'Play',
+          label: playing(s) ? tr.mediaPause : tr.mediaPlay,
           icon: playing(s) ? MdiIcons.pause : MdiIcons.play,
           primary: true,
-         
           run: () => call('media_play_pause'),
         ),
         if (s?.supports(_next) ?? false)
-          SheetAction(label: 'Next', icon: MdiIcons.skipNext, run: () => call('media_next_track')),
+          SheetAction(label: tr.mediaNext, icon: MdiIcons.skipNext, run: () => call('media_next_track')),
         if (s?.supports(_stop) ?? false)
-          SheetAction(label: 'Stop', icon: MdiIcons.stop, run: () => call('media_stop'))
+          SheetAction(label: tr.mediaStop, icon: MdiIcons.stop, run: () => call('media_stop'))
         else if (s?.supports(_turnOff) ?? false)
-          SheetAction(label: 'Off', icon: MdiIcons.power, run: () => call('turn_off')),
+          SheetAction(label: tr.off, icon: MdiIcons.power, run: () => call('turn_off')),
       ],
       onInput: hold,
       onCommit: (v) {
@@ -179,8 +180,10 @@ class MediaCard extends StatefulWidget {
 }
 
 class _MediaCardState extends State<MediaCard> with EchoMixin {
+  Strings get tr => L.of(context);
+
   CardConfig get c => widget.config;
-  MediaLogic get l => MediaLogic(widget.env, c);
+  MediaLogic get l => MediaLogic(widget.env, c, tr);
   String get entity => l.entity;
 
   /// volume_zoom's scale, pinned for as long as a finger is down so it never
@@ -198,7 +201,25 @@ class _MediaCardState extends State<MediaCard> with EchoMixin {
     }
   }
 
-  void _openSheet() => showControlSheet(
+  /// `tap` and `long_press` take play_pause, sheet, more_info or none. HA's
+  /// more-info dialog is a browser thing, so here more_info is the same sheet.
+  VoidCallback? _action(String action) => switch (action) {
+    'none' => null,
+    'play_pause' => () => l.call('media_play_pause'),
+    'sheet' || 'more_info' => _openSheet,
+    _ => null,
+  };
+
+  /// Without `tap`, `more_info: true` opens the sheet, a tap_* action runs,
+  /// or it plays and pauses.
+  VoidCallback? get _onTap {
+    final tap = c.str('tap');
+    if (tap != null) return _action(tap);
+    if (c.boolOr('more_info', false)) return _openSheet;
+    return l.tap;
+  }
+
+  void _openSheet() => showLiveSheet(
         context,
         spec: () => l.sheet(echo, echoChanged),
         listen: widget.env.states.listen(entity),
@@ -308,8 +329,8 @@ class _MediaCardState extends State<MediaCard> with EchoMixin {
                     ),
                 ]
               : const [],
-          onTap: logic.tap,
-          onLongPress: c.str('long_press') == 'none' ? null : _openSheet,
+          onTap: _onTap,
+          onLongPress: _action(c.str('long_press') ?? 'sheet'),
           // the drag works in fill fractions; the volume is that times the scale
           onDragValue: (nf) {
             _spanLock ??= span;

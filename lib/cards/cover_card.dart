@@ -9,6 +9,7 @@ import '../ui/theme.dart';
 import '../util/color.dart';
 import '../util/icons.dart';
 import 'echo.dart';
+import '../l10n/strings.dart';
 import 'env.dart';
 
 // cover supported_features
@@ -17,9 +18,10 @@ const _setPosition = 4, _openTilt = 16, _closeTilt = 32, _setTilt = 128;
 /// What the cover card and its sheet both need, without a widget: the button
 /// card's `long_press: sheet` opens the same sheet with no card behind it.
 class CoverLogic {
-  CoverLogic(this.env, this.c);
+  CoverLogic(this.env, this.c, this.tr);
   final PanelEnv env;
   final CardConfig c;
+  final Strings tr;
 
   String get entity => c.str('entity') ?? '';
   int get echoMs => c.intOr('echo_ms', 1500);
@@ -28,10 +30,10 @@ class CoverLogic {
 
   List<CardConfig> get presets => c['presets'] is List
       ? c.maps('presets')
-      : const [
-          {'name': 'Open', 'position': 100},
-          {'name': 'Half', 'position': 50},
-          {'name': 'Shut', 'position': 0},
+      : [
+          {'name': tr.coverPresetOpen, 'position': 100},
+          {'name': tr.coverPresetHalf, 'position': 50},
+          {'name': tr.coverPresetShut, 'position': 0},
         ];
 
   /// value = how OPEN it is, 0..1
@@ -61,12 +63,12 @@ class CoverLogic {
 
   String stateText(HaState? s, int pct) {
     if (s == null) return '';
-    if (s.state == 'opening') return 'Opening';
-    if (s.state == 'closing') return 'Closing';
+    if (s.state == 'opening') return tr.coverOpening;
+    if (s.state == 'closing') return tr.coverClosing;
     if (s.numAttr('current_position') != null) {
-      return pct >= 99 ? 'Open' : (pct <= 0 ? 'Closed' : '$pct% open');
+      return pct >= 99 ? tr.stateOpen : (pct <= 0 ? tr.stateClosed : tr.coverPercentOpen(pct));
     }
-    return s.state == 'open' ? 'Open' : 'Closed';
+    return s.state == 'open' ? tr.stateOpen : tr.stateClosed;
   }
 
   /// The sheet, as of now. A cover that can set its tilt gets a second track,
@@ -88,10 +90,10 @@ class CoverLogic {
       fromTop: true,
       accent: accent,
       step: c.numOr('step', 5),
-      label: 'Position',
+      label: tr.coverPosition,
       tilt: (s?.supports(_setTilt) ?? false)
           ? SheetTrack(
-              label: 'Tilt',
+              label: tr.coverTilt,
               value: tiltEcho.display(tiltValue(s)),
               fromTop: true,
               onInput: (t) => tiltEcho.hold(t, echoMs),
@@ -102,15 +104,15 @@ class CoverLogic {
             )
           : null,
       stepUp: tiltButtons
-          ? SheetAction(label: 'Tilt open', icon: MdiIcons.rotateLeft, run: () => call('open_cover_tilt'))
+          ? SheetAction(label: tr.coverTiltOpen, icon: MdiIcons.rotateLeft, run: () => call('open_cover_tilt'))
           : null,
       stepDown: tiltButtons
-          ? SheetAction(label: 'Tilt close', icon: MdiIcons.rotateRight, run: () => call('close_cover_tilt'))
+          ? SheetAction(label: tr.coverTiltClose, icon: MdiIcons.rotateRight, run: () => call('close_cover_tilt'))
           : null,
       actions: [
-        SheetAction(label: 'Open', icon: MdiIcons.arrowUp, run: () => call('open_cover')),
-        SheetAction(label: 'Stop', icon: MdiIcons.stop, primary: true, run: () => call('stop_cover')),
-        SheetAction(label: 'Close', icon: MdiIcons.arrowDown, run: () => call('close_cover')),
+        SheetAction(label: tr.coverOpen, icon: MdiIcons.arrowUp, run: () => call('open_cover')),
+        SheetAction(label: tr.coverStop, icon: MdiIcons.stop, primary: true, run: () => call('stop_cover')),
+        SheetAction(label: tr.coverClose, icon: MdiIcons.arrowDown, run: () => call('close_cover')),
       ],
       onInput: hold,
       onCommit: (nv) {
@@ -131,12 +133,14 @@ class CoverCard extends StatefulWidget {
 }
 
 class _CoverCardState extends State<CoverCard> with EchoMixin {
+  Strings get tr => L.of(context);
+
   CardConfig get c => widget.config;
-  CoverLogic get l => CoverLogic(widget.env, c);
+  CoverLogic get l => CoverLogic(widget.env, c, tr);
   String get entity => l.entity;
   final _tiltEcho = EchoBox();
 
-  void _openSheet() => showControlSheet(
+  void _openSheet() => showLiveSheet(
         context,
         spec: () => l.sheet(echo, _tiltEcho, echoChanged),
         listen: widget.env.states.listen(entity),
@@ -183,7 +187,7 @@ class _CoverCardState extends State<CoverCard> with EchoMixin {
           // show_value: false - the state line says "62% open" anyway
           value: look.showValue ? ValueText(broken ? '—' : '$pct', unit: broken ? '' : '%', color: look.text) : null,
           title: c.titleOr(friendlyName(s, entity)),
-          sub: broken ? 'Unavailable' : logic.stateText(s, pct),
+          sub: broken ? tr.unavailable : logic.stateText(s, pct),
           chips: showPresets
               ? [
                   for (final p in logic.presets.take(4))

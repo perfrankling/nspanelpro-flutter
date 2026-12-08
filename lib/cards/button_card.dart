@@ -15,8 +15,9 @@ import '../util/icons.dart';
 import 'actions.dart';
 import 'cover_card.dart';
 import 'echo.dart';
+import '../l10n/strings.dart';
 import 'env.dart';
-import 'light_card.dart';
+import 'light_sheet.dart';
 import 'media_card.dart';
 
 const _domainIcons = {
@@ -46,6 +47,8 @@ class _Btn {
 }
 
 class _ButtonCardState extends State<ButtonCard> {
+  Strings get tr => L.of(context);
+
   CardConfig get c => widget.config;
   late final List<_Btn> _btns = _items().map(_Btn.new).toList();
   final _timers = <Timer>[];
@@ -134,18 +137,22 @@ class _ButtonCardState extends State<ButtonCard> {
     final cfg = <String, dynamic>{'entity': entity, if (c['accent'] != null) 'accent': c['accent']};
     final (echo, tilt) = _echoes.putIfAbsent(entity, () => (EchoBox(), EchoBox()));
     void changed() {}
+    final domain = entity.split('.').first;
+    if (domain == 'light') {
+      if (c.boolOr('haptics', true)) HapticFeedback.mediumImpact();
+      showControlSheetBuilder(context, (_) => LightSheet(config: cfg, env: env));
+      return;
+    }
     SheetSpec Function()? spec;
-    switch (entity.split('.').first) {
-      case 'light':
-        spec = () => LightLogic(env, cfg).sheet(echo, changed);
+    switch (domain) {
       case 'cover':
-        spec = () => CoverLogic(env, cfg).sheet(echo, tilt, changed);
+        spec = () => CoverLogic(env, cfg, tr).sheet(echo, tilt, changed);
       case 'media_player':
-        spec = () => MediaLogic(env, cfg).sheet(echo, changed);
+        spec = () => MediaLogic(env, cfg, tr).sheet(echo, changed);
     }
     if (spec == null) return;
     if (c.boolOr('haptics', true)) HapticFeedback.mediumImpact();
-    showControlSheet(context, spec: spec, listen: env.states.listen(entity));
+    showLiveSheet(context, spec: spec, listen: env.states.listen(entity));
   }
 
   void _later(VoidCallback fn, int ms) =>
@@ -173,10 +180,16 @@ class _ButtonCardState extends State<ButtonCard> {
     }
     b.armed = false;
     fireItem(widget.env, b.item);
+    // 0 is no tick at all, for a switch that answers with its own state.
+    final ms = b.item.intOr('feedback_ms', c.intOr('feedback_ms', 1200));
+    if (ms <= 0) {
+      setState(() {});
+      return;
+    }
     setState(() => b.fired = true);
     _later(() {
       if (mounted) setState(() => b.fired = false);
-    }, c.intOr('feedback_ms', 1200));
+    }, ms);
   }
 
   @override
@@ -222,9 +235,9 @@ class _ButtonCardState extends State<ButtonCard> {
     final scale = _iconScale(b.item);
 
     final label = b.armed
-        ? (b.item.str('confirm_text') ?? c.str('confirm_text') ?? 'Tap again')
+        ? (b.item.str('confirm_text') ?? c.str('confirm_text') ?? tr.tapAgain)
         : (b.item.str('name') ??
-              (entity != null ? friendlyName(s, entity) : 'Run'));
+              (entity != null ? friendlyName(s, entity) : tr.run));
     final iconName = broken
         ? 'mdi:alert-circle-outline'
         : b.fired

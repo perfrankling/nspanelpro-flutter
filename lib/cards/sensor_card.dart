@@ -9,9 +9,12 @@ import '../ui/theme.dart';
 import '../util/color.dart';
 import '../util/fmt.dart';
 import '../util/icons.dart';
+import '../l10n/strings.dart';
 import 'env.dart';
+import 'tap_action.dart';
 
 /// One reading, as large as the card allows. Optional range bar and severity.
+/// A `tap_action` on the card makes it a button as well.
 class SensorCard extends StatelessWidget {
   const SensorCard({super.key, required this.config, required this.env});
   final CardConfig config;
@@ -56,12 +59,13 @@ class SensorCard extends StatelessWidget {
         final iconName = config.str('icon') ?? s?.attr<String>('icon') ?? classIcon(s, entity);
         final sec = secondary == null ? null : env.states.get(secondary!);
         final sub = broken
-            ? 'Unavailable'
+            ? L.of(context).unavailable
             : (sec != null ? '${friendlyName(sec, secondary!)} ${fmt(sec.numeric)}${sec.unit}' : '');
 
-        // this sensor's last hours, full-screen: on a long-press, and on a tap,
-        // which in the browser opens HA's more-info - a dialog the app does
-        // not have, whose main content is the same history
+        // this sensor's last hours, full-screen: on a long-press, and on a tap
+        // without a tap_action, which in the browser opens HA's more-info - a
+        // dialog the app does not have, whose main content is the same history
+        final action = tapActionFor(null, config);
         void graph() => showGraphView(context, env: env, items: [
               GraphItem(
                 entity: entity,
@@ -73,7 +77,9 @@ class SensorCard extends StatelessWidget {
             ]);
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: config.boolOr('more_info', true) ? graph : null,
+          onTap: action != null
+              ? () => runTapAction(env, entity, action)
+              : (config.boolOr('more_info', true) ? graph : null),
           onLongPress: config.str('long_press') == 'none' ? null : graph,
           child: InfoShell(
             height: config.numOr('height', 200),
